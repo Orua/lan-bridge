@@ -172,7 +172,7 @@ def _configured_model_dependency_aliases(
     """Return user-facing aliases that an allowed model may delegate to."""
     resolved_route = route if route is not None else resolve_route(cfg, model)
     dependencies: list[str] = []
-    entry = cfg.model_mapping.get(model)
+    entry = _effective_model_entry(cfg, model)
     entry = entry if isinstance(entry, dict) else {}
     supports_vision = _route_supports_media_capability(resolved_route, "vision")
     supports_image_generation = _route_supports_media_capability(
@@ -2507,6 +2507,12 @@ def _setup_logging(verbose: bool = False) -> None:
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("httpx").setLevel(logging.INFO if verbose else logging.WARNING)
 
+def _effective_model_entry(cfg, model: str):
+    resolver = getattr(cfg, "redirected_model", None)
+    effective = resolver(model) if callable(resolver) else model
+    return cfg.model_mapping.get(effective)
+
+
 def _get_adapter_for_model(model: str) -> tuple[BaseAdapter, str, str, str]:
     """根据 code 模型名查找适配器
 
@@ -2526,6 +2532,8 @@ def _model_proxy_url(
     target_model: str = "",
 ) -> str:
     """Resolve an explicit proxy from the selected model, never the provider."""
+    resolver = getattr(cfg, "redirected_model", None)
+    alias = resolver(alias) if callable(resolver) else alias
     entry = getattr(cfg, "model_mapping", {}).get(alias)
     alias_matches_route = (
         isinstance(entry, dict)
@@ -2607,7 +2615,7 @@ def _chat_route_vision(model: str, body: dict, request_id: str = "") -> tuple[Ba
     """
     cfg = get_config()
     if not _chat_has_images(body):
-        entry = cfg.model_mapping.get(model)
+        entry = _effective_model_entry(cfg, model)
         slot_resolver = getattr(cfg, "resolve_slot_model", None)
         slot_route = slot_resolver(model) if callable(slot_resolver) else None
         if isinstance(entry, dict) and entry.get("enabled", True) or (
@@ -2626,7 +2634,7 @@ def _chat_route_vision(model: str, body: dict, request_id: str = "") -> tuple[Ba
     logger.info("检测到当前轮图片，剥离更早历史图片以避免视觉模型上下文超限")
 
     # 1. 检查模型级视觉配置
-    entry = cfg.model_mapping.get(model)
+    entry = _effective_model_entry(cfg, model)
     if isinstance(entry, dict):
         if entry.get("is_multimodal"):
             logger.info("模型 %s 是多模态的，使用自身处理图片", model)
@@ -3266,7 +3274,7 @@ def _reasoning_text_model_alias(cfg) -> str | None:
 
 
 def _text_route_for_responses_request(model: str, body: dict, cfg) -> tuple[BaseAdapter, str, str, str]:
-    entry = cfg.model_mapping.get(model)
+    entry = _effective_model_entry(cfg, model)
     slot_resolver = getattr(cfg, "resolve_slot_model", None)
     slot_route = slot_resolver(model) if callable(slot_resolver) else None
     text_slot = getattr(cfg, "model_slots", {}).get("text", {})
@@ -3399,7 +3407,7 @@ def _route_vision(model: str, body: dict, request_id: str = "") -> tuple[BaseAda
 
     # Native multimodal models must keep the selected model, including when a
     # separate global vision slot was configured for older text-only models.
-    selected_entry = cfg.model_mapping.get(model)
+    selected_entry = _effective_model_entry(cfg, model)
     if isinstance(selected_entry, dict) and selected_entry.get("enabled", True) and selected_entry.get("is_multimodal"):
         return _get_adapter_for_model(model)
 
@@ -3420,7 +3428,7 @@ def _route_vision(model: str, body: dict, request_id: str = "") -> tuple[BaseAda
                     logger.warning("视觉槽位 %s/%s 不可用: %s，继续检查模型路由", vision_provider, vision_target, exc)
 
     # 1. 检查模型级视觉配置
-    entry = cfg.model_mapping.get(model)
+    entry = _effective_model_entry(cfg, model)
     if isinstance(entry, dict):
         # 多模态模型，自身能处理图片
         if entry.get("is_multimodal"):
@@ -3502,7 +3510,7 @@ def _should_delegate_vision_observation(model: str, body: dict, cfg) -> bool:
         for tool in tools
     ):
         return False
-    entry = cfg.model_mapping.get(model)
+    entry = _effective_model_entry(cfg, model)
     if isinstance(entry, dict) and entry.get("is_multimodal"):
         return False
     return True
@@ -3866,6 +3874,11 @@ def create_app(verbose: bool = False) -> FastAPI:
             _record_request(start_time, model, "responses/compact", 403, False, "model permission denied")
             return denied
         route = resolve_route(cfg, model)
+        if model in getattr(cfg, "data", {}).get("model_redirects", {}) and route.provider == "unknown":
+            message = "模型转接目标不可用，请检查转接设置"
+            _record_request(start_time, model, "responses/compact", 400, bool(body.get("stream", False)), message)
+            return JSONResponse(content=build_error_response(message, "model_redirect_unavailable", 400), status_code=400)
+
         if route.kind != "native_codex":
             original_input = copy.deepcopy(body.get("input", []) or [])
             compact_body = copy.deepcopy(body)
@@ -3990,6 +4003,11 @@ def create_app(verbose: bool = False) -> FastAPI:
             _record_request(start_time, model, "responses", 403, bool(stream), "model permission denied")
             return denied
         route = resolve_route(cfg, model)
+        if model in getattr(cfg, "data", {}).get("model_redirects", {}) and route.provider == "unknown":
+            message = "模型转接目标不可用，请检查转接设置"
+            _record_request(start_time, model, "responses", 400, bool(body.get("stream", False)), message)
+            return JSONResponse(content=build_error_response(message, "model_redirect_unavailable", 400), status_code=400)
+
         for dependency in _configured_model_dependency_aliases(
             cfg, model, body, "responses", route=route
         ):
@@ -4825,6 +4843,11 @@ def create_app(verbose: bool = False) -> FastAPI:
             return denied
         cfg = get_config()
         route = resolve_route(cfg, model)
+        if model in getattr(cfg, "data", {}).get("model_redirects", {}) and route.provider == "unknown":
+            message = "模型转接目标不可用，请检查转接设置"
+            _record_request(start_time, model, "chat", 400, bool(body.get("stream", False)), message)
+            return JSONResponse(content=build_error_response(message, "model_redirect_unavailable", 400), status_code=400)
+
         for dependency in _configured_model_dependency_aliases(
             cfg, model, body, "chat", route=route
         ):
@@ -4844,7 +4867,7 @@ def create_app(verbose: bool = False) -> FastAPI:
             text_distribution=_chat_text_distribution(body),
         )
 
-        model_entry = cfg.model_mapping.get(model)
+        model_entry = _effective_model_entry(cfg, model)
         if isinstance(model_entry, dict) and not model_entry.get("enabled", True):
             message = f"模型别名已禁用: {model}"
             _audit_event("chat.route_error", request_id, model=model, error="model_disabled")
@@ -7024,7 +7047,7 @@ def _record_request(
         elif provider:
             active_config = get_config()
             provider_config = active_config.get_provider(provider) or {}
-            model_config = active_config.model_mapping.get(model, {})
+            model_config = _effective_model_entry(active_config, model) or {}
             if not isinstance(model_config, dict):
                 model_config = {}
             upstream_api = "responses" if model_uses_responses(

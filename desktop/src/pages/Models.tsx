@@ -60,6 +60,24 @@ const Models: React.FC = () => {
   const official = models.filter(model => model.read_only);
   const custom = models.filter(model => !model.read_only);
 
+  const redirectSelect = (model: ModelConfig) => (
+    <label className="model-redirect">
+      {tl(['转接到', 'Redirect to'])}
+      <select aria-label={`${model.alias} ${tl(['转接到', 'redirect to'])}`} value={model.redirect_to || ''} disabled={Boolean(busy) || !model.enabled}
+        onChange={async e => {
+          setBusy(`redirect:${model.alias}`);
+          setResult(null);
+          try { await api.redirectModel(model.alias, e.target.value); await load(); }
+          catch (error: any) { setResult({ status: 'error', message: error.message || String(error) }); }
+          finally { setBusy(''); }
+        }}>
+        <option value="">{tl(['不转接（原模型）', 'Original model'])}</option>
+        {model.redirect_to && !models.some(item => item.alias === model.redirect_to) && <option value={model.redirect_to}>{model.redirect_to} ({tl(['不可用', 'Unavailable'])})</option>}
+        {models.filter(item => item.enabled && item.alias !== model.alias).map(item => <option key={item.alias} value={item.alias}>{item.alias}</option>)}
+      </select>
+    </label>
+  );
+
   const openForm = (model?: ModelConfig) => {
     setEditing(model?.alias || '__new__');
     setResult(null);
@@ -161,7 +179,7 @@ const Models: React.FC = () => {
         <div>
           <span className="eyebrow">CN BRIDGE / MODEL REGISTRY</span>
           <h2>{tl(['统一模型库', 'Unified model library'])}</h2>
-          <p>{tl(['官方 Codex 模型保持原生直通；第三方模型使用独立凭据和适配器。', 'Official Codex models stay native; custom models use isolated credentials and adapters.'])}</p>
+          <p>{tl(['可将调用名称转接到其他模型，选择后立即保存；实际调用沿用目标模型的上游设置。', 'Redirect a model name to another model. Changes save immediately and use the target model’s upstream settings.'])}</p>
         </div>
         <button className="btn btn-primary" onClick={() => openForm()}>{tl(['添加第三方模型', 'Add custom model'])}</button>
       </header>
@@ -173,9 +191,10 @@ const Models: React.FC = () => {
         </div>
         <div className="library-grid">
           {official.map(model => <article className="library-card native-card" key={model.alias}>
-            <div className="model-card-top"><span className="model-glyph">O</span><span className="route-pill">READ ONLY</span></div>
+            <div className="model-card-top"><span className="model-glyph">O</span><span className="route-pill">{tl(['官方模型', 'OFFICIAL'])}</span></div>
             <h4>{model.display_name}</h4><code>{model.alias}</code>
             <p>{model.description}</p>
+            {redirectSelect(model)}
           </article>)}
         </div>
       </section>
@@ -198,6 +217,7 @@ const Models: React.FC = () => {
               <span className={model.use_proxy ? 'proxy-enabled' : 'proxy-direct'}>{model.use_proxy ? 'VPN' : 'DIRECT'}</span>
             </div>
             <div className="row-actions">
+              {redirectSelect(model)}
               <button className="btn btn-sm" onClick={() => test(model.alias)} disabled={Boolean(busy)}>{tl(['测试', 'Test'])}</button>
               <button className="btn btn-sm" onClick={() => openForm(model)}>{tl(['编辑', 'Edit'])}</button>
               <button className="btn btn-sm" onClick={() => toggle(model)} disabled={Boolean(busy)}>{model.enabled ? tl(['停用', 'Disable']) : tl(['启用', 'Enable'])}</button>

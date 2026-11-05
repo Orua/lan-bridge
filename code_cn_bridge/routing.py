@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 
@@ -62,6 +62,18 @@ def _is_native_mapping(entry: dict[str, Any]) -> bool:
 
 
 def resolve_route(config, model: str) -> Route:
+    requested = str(model or "").strip()
+    resolver = getattr(config, "redirected_model", None)
+    effective = resolver(requested) if callable(resolver) else requested
+    if not effective:
+        return Route("custom", requested, requested, provider="unknown")
+    route = _resolve_route(config, effective)
+    return replace(route, requested_model=requested, metadata={
+        **route.metadata, "effective_alias": effective,
+    })
+
+
+def _resolve_route(config, model: str) -> Route:
     """Resolve a request without conflating native Codex with OpenAI-compatible APIs."""
     requested = str(model or "").strip()
     slot_resolver = getattr(config, "resolve_slot_model", None)

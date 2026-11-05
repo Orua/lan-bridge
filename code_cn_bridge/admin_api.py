@@ -352,7 +352,39 @@ async def list_models(request: Request):
             "is_reasoning_text": entry.get("is_reasoning_text", False),
             "available_adapters": reg.list(),
         })
+    for model in models:
+        model["redirect_to"] = cfg._data.get("model_redirects", {}).get(model["alias"], "")
     return {"models": models, "native_catalog": catalog_status}
+
+
+@router.put("/model-redirects/{alias}")
+async def update_model_redirect(alias: str, data: dict, request: Request):
+    """Redirect a public model name to another configured model, atomically."""
+    cfg = get_config()
+    target = str(data.get("redirect_to") or "").strip()
+    catalog = await list_models(request)
+    available = {model["alias"]: model for model in catalog["models"]}
+    if alias not in available:
+        raise HTTPException(404, "调用模型不存在，请刷新模型列表")
+    if target and (target not in available or not available[target]["enabled"]):
+        raise HTTPException(400, "请选择已启用的目标模型")
+    with _edit_config(cfg) as candidate:
+        redirects = candidate.setdefault("model_redirects", {})
+        if target:
+            redirects[alias] = target
+            if available[target]["read_only"]:
+                candidate.setdefault("native_models", {}).setdefault(target, {"enabled": True})
+        else:
+            redirects.pop(alias, None)
+        for source in redirects:
+            seen = set()
+            current = source
+            while current in redirects:
+                if current in seen:
+                    raise HTTPException(400, "不能设置循环模型转接")
+                seen.add(current)
+                current = redirects[current]
+    return {"status": "ok"}
 
 
 @router.post("/models")

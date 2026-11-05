@@ -611,6 +611,25 @@ class Config:
             return "unknown", requested
         return None
 
+    def redirected_model(self, model_name: str) -> str:
+        """Resolve administrator redirects; broken/cyclic routes fail closed."""
+        redirects = self._data.get("model_redirects", {})
+        seen = set()
+        while model_name in redirects:
+            if model_name in seen:
+                return ""
+            seen.add(model_name)
+            entry = self.model_mapping.get(model_name, self.native_models.get(model_name))
+            if isinstance(entry, dict) and not entry.get("enabled", True):
+                return ""
+            model_name = str(redirects[model_name]).strip()
+        if seen and model_name not in self.model_mapping and model_name not in self.native_models:
+            return ""
+        final_entry = self.model_mapping.get(model_name, self.native_models.get(model_name))
+        if seen and isinstance(final_entry, dict) and not final_entry.get("enabled", True):
+            return ""
+        return model_name
+
     def resolve_model(self, model_name: str) -> tuple[str, str]:
         """
         解析 code 模型名 → (provider_name, target_model)
@@ -619,6 +638,7 @@ class Config:
         例如: resolve_model("gpt-5-code") → ("qwen", "qwen-plus")
         """
         # 0. 槽位配置优先，允许 UI 中配置的标准模型别名立即生效。
+        model_name = self.redirected_model(model_name)
         slot_route = self.resolve_slot_model(model_name)
         if slot_route is not None:
             return slot_route

@@ -19,6 +19,10 @@ export const api = {
   getStatus: () => request<ProxyStatus>('/admin/api/status'),
 
   // 模型 CRUD
+  redirectModel: (alias: string, redirect_to: string) =>
+    request<{ status: string }>(`/admin/api/model-redirects/${encodeURIComponent(alias)}`, {
+      method: 'PUT', body: JSON.stringify({ redirect_to }),
+    }),
   getModels: (refresh = false) => request<{ models: ModelConfig[]; native_catalog?: { source: string; available: boolean; client_version?: string } }>(`/admin/api/models${refresh ? '?refresh=1' : ''}`),
   addModel: (data: Record<string, unknown>) =>
     request<{ status: string }>('/admin/api/models', {

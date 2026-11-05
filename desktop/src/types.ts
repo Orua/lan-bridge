@@ -15,6 +15,7 @@ export interface ProxyStatus {
 }
 
 export interface ModelConfig {
+  redirect_to?: string;
   alias: string;
   display_name: string;
   description: string;
