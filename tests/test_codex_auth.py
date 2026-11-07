@@ -14,7 +14,11 @@ from code_cn_bridge.native_proxy import native_request_headers
 
 class FakeConfig:
     def __init__(self, auth_file: Path, *, enabled: bool = True):
+        from code_cn_bridge.access_control import AccessKeyStore
+        store = auth_file.parent / "keys.json"
+        AccessKeyStore(store).create("test", ["*"])
         self.data = self._data = {
+            "access_control": {"enabled": True, "store_path": str(store)},
             "server": {
                 "native_codex_base_url": "https://chatgpt.com/backend-api/codex",
                 "native_auth_injection": {

@@ -14,6 +14,7 @@ from typing import Any, Iterator
 import yaml
 
 from .access_control import DEFAULT_ACCESS_CONTROL
+from .privacy import DEFAULT_DIAGNOSTICS
 
 DEFAULT_CONFIG_PATHS = [
     Path.home() / ".lan-bridge.yaml",
@@ -341,6 +342,7 @@ class Config:
             copy.deepcopy(DEFAULT_NATIVE_AUTH_INJECTION),
             server.get("native_auth_injection", {}),
         )
+        server["diagnostics"] = _deep_merge(copy.deepcopy(DEFAULT_DIAGNOSTICS), server.get("diagnostics", {}))
         server["native_auth_injection"].pop("client_token", None)
         server["native_auth_injection"].pop("client_token_env", None)
         self._inject_provider_env(web_search.get("providers", {}))

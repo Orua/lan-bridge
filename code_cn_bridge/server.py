@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import codecs
 import base64
 import copy
 import gzip
@@ -45,7 +46,9 @@ from .protocol import (
 )
 from .client import UpstreamClient, close_upstream_clients, get_upstream_client
 from .http_utils import make_async_client
-from .native_pool import NativeClientPool, NativePoolBusy
+from .native_pool import NativeClientPool, NativePoolBusy, native_capacity_settings
+from .privacy import diagnostic_policy, prune_diagnostic_captures
+from .native_proxy import NativeMetadataError
 from .native_proxy import (
     NativeUpstreamHTTPError,
     ResponseContextAccessError,
@@ -107,13 +110,14 @@ def _request_bridge_principal(request: Request) -> BridgePrincipal:
     return principal if isinstance(principal, BridgePrincipal) else current_bridge_principal()
 
 
-def _native_busy_response(start_time, model, endpoint, stream, request_id, target_model):
-    message = str(NativePoolBusy())
-    _record_request(start_time, model, endpoint, 503, bool(stream), message,
+def _native_busy_response(start_time, model, endpoint, stream, request_id, target_model, exc=None):
+    exc = exc or NativePoolBusy()
+    message = str(exc)
+    _record_request(start_time, model, endpoint, exc.status_code, bool(stream), message,
                     provider="native_codex", target_model=target_model, upstream_api="responses")
-    _audit_event("native.capacity_rejected", request_id, model=model, error_code=NativePoolBusy.code)
-    return JSONResponse(content=build_error_response(message, NativePoolBusy.code, 503),
-                        status_code=503, headers={"Retry-After": "2"})
+    _audit_event("native.capacity_rejected", request_id, model=model, error_code=exc.code)
+    return JSONResponse(content=build_error_response(message, exc.code, exc.status_code),
+                        status_code=exc.status_code, headers={"Retry-After": str(exc.retry_after)})
 
 
 def _model_access_response(principal: BridgePrincipal, model: str) -> JSONResponse | None:
@@ -457,8 +461,11 @@ def _redact_for_audit(value, depth: int = 0):
     if isinstance(value, dict):
         result = {}
         for key, item in value.items():
-            if any(part in str(key).lower() for part in _SENSITIVE_KEYS):
+            lowered = str(key).lower()
+            if any(part in lowered for part in _SENSITIVE_KEYS) or any(part in lowered for part in ("cookie", "attestation")):
                 result[key] = "***"
+            elif ("preview" in lowered or lowered in {"first_text_repr", "first_hex", "brace_contexts", "body_text_redacted"}):
+                result[key] = "[content omitted]"
             else:
                 result[key] = _redact_for_audit(item, depth + 1)
         return result
@@ -526,10 +533,7 @@ def _new_text_distribution() -> dict:
 
 
 def _preview_text(text: str) -> str:
-    compact = re.sub(r"\s+", " ", text or "").strip()
-    if len(compact) <= _TEXT_DISTRIBUTION_PREVIEW_LIMIT:
-        return compact
-    return compact[:_TEXT_DISTRIBUTION_PREVIEW_LIMIT] + "...[truncated]"
+    return "[content omitted]"
 
 
 def _record_distribution_text(
@@ -1679,7 +1683,8 @@ def _safe_headers(headers) -> dict:
 
 
 def _safe_request_headers(request: Request) -> dict:
-    return _safe_headers(request.headers)
+    # Header values can carry credentials even under arbitrary extension names.
+    return {name: "[omitted]" for name in request.headers.keys()}
 
 
 def _redact_debug_text(text: str) -> str:
@@ -1688,6 +1693,7 @@ def _redact_debug_text(text: str) -> str:
         r'(?i)("(?:api[_-]?key|apiKey|x-api-key|authorization|token|accessToken|refreshToken|cookie)"\s*:\s*")[^"]*(")',
     )
     redacted = _BRIDGE_SECRET_RE.sub("lbk_***", text)
+    redacted = re.sub(r"(?i)\b(?:sk-|Bearer\s+)[A-Za-z0-9._-]+", "[credential omitted]", redacted)
     for pattern in patterns:
         redacted = re.sub(pattern, lambda m: f"{m.group(1)}: ***" if len(m.groups()) == 1 else f"{m.group(1)}***{m.group(2)}", redacted)
     return redacted
@@ -1712,11 +1718,10 @@ def _workbuddy_capture_path(endpoint: str, request_id: str, request: Request, ra
         _, audit_path = _audit_enabled()
         base_dir = (audit_path.parent if audit_path else Path.home()) / "lan-bridge-workbuddy-captures"
         base_dir.mkdir(parents=True, exist_ok=True)
-        purpose = request.headers.get("x-agent-purpose", "") or "normal"
         safe_name = re.sub(
             r"[^a-zA-Z0-9_.-]+",
             "_",
-            f"{time.strftime('%Y%m%d-%H%M%S')}_{endpoint}_{purpose}_{request_id}_{hashlib.sha256(raw).hexdigest()[:10]}",
+            f"{time.strftime('%Y%m%d-%H%M%S')}_{endpoint}_{request_id}_{hashlib.sha256(raw).hexdigest()[:10]}",
         ).strip("_")
         return base_dir / f"{safe_name}.json"
     except Exception as exc:
@@ -1737,7 +1742,6 @@ def _write_workbuddy_received_capture(
     if path is None:
         return ""
     try:
-        text = raw.decode("utf-8", errors="replace")
         payload = {
             "captured_at": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime()),
             "endpoint": endpoint,
@@ -1745,15 +1749,12 @@ def _write_workbuddy_received_capture(
             "method": request.method,
             "path": request.url.path,
             "client_ip": current_client_ip(),
-            "headers_redacted": _safe_request_headers(request),
-            "content_type": request.headers.get("content-type", ""),
-            "content_encoding": content_encoding,
-            "content_length": request.headers.get("content-length", ""),
             "raw_bytes": len(raw),
             "raw_sha256": hashlib.sha256(raw).hexdigest() if raw else "",
-            "body_probe": _invalid_json_probe(raw),
-            "body_text_redacted": _redact_debug_text(text),
         }
+        # Content, if explicitly enabled, is written separately with its own
+        # strict expiry/rotation. Metadata files never contain body fragments.
+        _write_debug_body_snapshot(endpoint, request_id, raw, "workbuddy")
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
         return str(path)
     except Exception as exc:
@@ -1766,16 +1767,21 @@ def _write_debug_body_snapshot(endpoint: str, request_id: str, raw: bytes, reaso
         _, audit_path = _audit_enabled()
         base_dir = (audit_path.parent if audit_path else Path.home()) / "lan-bridge-debug-bodies"
         base_dir.mkdir(parents=True, exist_ok=True)
+        prune_diagnostic_captures(base_dir)
+        policy = diagnostic_policy(get_config())
+        if not policy["content_capture_active"]:
+            return ""
         safe_name = re.sub(r"[^a-zA-Z0-9_.-]+", "_", f"{int(time.time())}_{endpoint}_{request_id}_{reason}")
-        path = base_dir / f"{safe_name}.txt"
-        text = raw.decode("utf-8", errors="replace")
+        path = base_dir / f"private-v1-{safe_name}.json"
+        text = raw[:policy["max_body_bytes"]].decode("utf-8", errors="replace")
         payload = {
             "endpoint": endpoint,
             "request_id": request_id,
             "reason": reason,
             "raw_bytes": len(raw),
             "raw_sha256": hashlib.sha256(raw).hexdigest() if raw else "",
-            "probe": _invalid_json_probe(raw),
+            "expires_at": min(policy["capture_until"], time.time() + 3600),
+            "truncated": len(raw) > policy["max_body_bytes"],
             "body_text_redacted": _redact_debug_text(text),
         }
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1786,20 +1792,7 @@ def _write_debug_body_snapshot(endpoint: str, request_id: str, raw: bytes, reaso
 
 
 def _body_preview(raw: bytes, limit: int = 2000) -> dict:
-    sample = raw[:limit]
-    try:
-        text = sample.decode("utf-8")
-        return {
-            "encoding": "utf-8",
-            "text": _preview_text(text),
-            "truncated": len(raw) > limit,
-        }
-    except UnicodeDecodeError:
-        return {
-            "encoding": "base64",
-            "text": base64.b64encode(sample).decode("ascii"),
-            "truncated": len(raw) > limit,
-        }
+    return {"raw_bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
 
 
 def _decode_request_body(raw: bytes, content_encoding: str) -> bytes:
@@ -1884,15 +1877,12 @@ def _invalid_json_probe(raw: bytes) -> dict:
         separator_len = 2
     nested_body_chars = len(full_text) - header_end - separator_len if header_end >= 0 else None
     return {
-        "first_text_repr": repr(text[:240]),
-        "first_hex": sample[:96].hex(),
         "post_index": lower.find("post"),
         "http_index": lower.find("http/"),
         "chat_path_index": lower.find("/v1/chat/completions"),
         "brace_index": text.find("{"),
         "quote_index": text.find('"'),
         "json_candidate_count": _count_json_candidates(raw),
-        "brace_contexts": _json_brace_contexts(raw, limit=4, radius=120),
         "nested_declared_content_length": int(nested_match.group(1)) if nested_match else None,
         "nested_body_chars_after_header": nested_body_chars,
         "nested_body_maybe_truncated": (
@@ -3001,8 +2991,8 @@ async def _handle_responses_image_gen(
     headers = adapter.get_headers(api_key)
 
     operation = "edit" if is_image_edit else "generate"
-    logger.info("image_gen 拦截 → 调用图片 API: %s, operation=%s, prompt=%.80s..., size=%s",
-        img_url, operation, prompt[:80], size)
+    logger.info("image_gen 拦截 → 调用图片 API: %s, operation=%s, prompt_chars=%d, size=%s",
+        img_url, operation, len(prompt), size)
     _audit_event(
         "image_gen.upstream_start",
         request_id,
@@ -3106,7 +3096,7 @@ async def _handle_responses_image_gen(
     _put_image_gen_retry_cache(cache_key, output_items)
     _put_image_gen_retry_cache(user_turn_cache_key, output_items)
 
-    logger.info("image_gen 完成: operation=%s, prompt=%.80s..., file=%s", operation, prompt[:80], img_filename)
+    logger.info("image_gen 完成: operation=%s, prompt_chars=%d, file=%s", operation, len(prompt), img_filename)
     _audit_event(
         "image_gen.completed",
         request_id,
@@ -3727,6 +3717,9 @@ def create_app(verbose: bool = False) -> FastAPI:
             while True:
                 await asyncio.sleep(1.0)
                 try:
+                    _, audit_path = _audit_enabled()
+                    capture_dir = (audit_path.parent if audit_path else Path.home()) / "lan-bridge-debug-bodies"
+                    await asyncio.to_thread(prune_diagnostic_captures, capture_dir)
                     changed = await asyncio.to_thread(reload_config_if_changed)
                     if changed is None:
                         continue
@@ -3741,11 +3734,11 @@ def create_app(verbose: bool = False) -> FastAPI:
                     logger.exception("配置热加载失败，继续使用上一份有效配置")
 
         watcher = asyncio.create_task(watch_config(), name="bridge-config-watcher")
-        pool_settings = cfg.data.get("server", {})
+        pool_settings = native_capacity_settings(cfg)
         native_pool = NativeClientPool(
-            max_active=int(pool_settings.get("native_max_active", 32)),
-            max_waiters=int(pool_settings.get("native_max_waiters", 128)),
-            wait_timeout=float(pool_settings.get("native_pool_wait_timeout", 10)),
+            max_active=pool_settings["max_active"],
+            max_waiters=pool_settings["max_waiters"],
+            wait_timeout=pool_settings["wait_timeout"],
         )
         cfg._native_http_pool = native_pool
         try:
@@ -3956,8 +3949,11 @@ def create_app(verbose: bool = False) -> FastAPI:
                 content=build_error_response(str(exc), exc.code, 409),
                 status_code=409,
             )
-        except NativePoolBusy:
-            return _native_busy_response(start_time, model, "responses/compact", False, request_id, route.target_model)
+        except NativePoolBusy as exc:
+            return _native_busy_response(start_time, model, "responses/compact", False, request_id, route.target_model, exc)
+        except (NativeMetadataError, BridgeAccessError) as exc:
+            code = getattr(exc, "code", "bridge_configuration_error")
+            return JSONResponse(content=build_error_response(str(exc), code, exc.status_code), status_code=exc.status_code)
         except NativeUpstreamHTTPError as exc:
             message = str(exc)
             _record_request(
@@ -3967,7 +3963,7 @@ def create_app(verbose: bool = False) -> FastAPI:
             )
             return JSONResponse(
                 content=build_error_response(message, "upstream_error", exc.status_code),
-                status_code=exc.status_code,
+                status_code=exc.status_code, headers=exc.headers,
             )
         except Exception as exc:
             message = str(exc)
@@ -4125,8 +4121,8 @@ def create_app(verbose: bool = False) -> FastAPI:
                         provider="native_codex", target_model=target_model, client_ip=request_client_ip,
                     )
                 return _bind_stream_principal(response, principal)
-            except NativePoolBusy:
-                return _native_busy_response(start_time, model, "responses", stream, request_id, target_model)
+            except NativePoolBusy as exc:
+                return _native_busy_response(start_time, model, "responses", stream, request_id, target_model, exc)
             except ResponseContextAccessError as exc:
                 _record_request(
                     start_time, model, "responses", 409, stream, str(exc),
@@ -4136,6 +4132,9 @@ def create_app(verbose: bool = False) -> FastAPI:
                     content=build_error_response(str(exc), exc.code, 409),
                     status_code=409,
                 )
+            except (NativeMetadataError, BridgeAccessError) as exc:
+                code = getattr(exc, "code", "bridge_configuration_error")
+                return JSONResponse(content=build_error_response(str(exc), code, exc.status_code), status_code=exc.status_code)
             except NativeUpstreamHTTPError as exc:
                 error_msg = str(exc)
                 _audit_event(
@@ -4158,7 +4157,7 @@ def create_app(verbose: bool = False) -> FastAPI:
                 )
                 return JSONResponse(
                     content=build_error_response(error_msg, "upstream_error", exc.status_code),
-                    status_code=exc.status_code,
+                    status_code=exc.status_code, headers=exc.headers,
                 )
             except httpx.TransportError as exc:
                 error_msg = str(exc) or type(exc).__name__
@@ -4741,19 +4740,30 @@ def create_app(verbose: bool = False) -> FastAPI:
             return
 
         buffer = ""
-        async for chunk in response.body_iterator:
-            if isinstance(chunk, bytes):
-                chunk = chunk.decode("utf-8", errors="replace")
-            buffer += chunk.replace("\r\n", "\n")
-            while "\n\n" in buffer:
-                block, buffer = buffer.split("\n\n", 1)
-                data = "\n".join(
-                    line[5:].lstrip()
-                    for line in block.splitlines()
-                    if line.startswith("data:")
-                )
-                if data and data != "[DONE]":
-                    await websocket.send_text(data)
+        decoder = codecs.getincrementaldecoder("utf-8")()
+        iterator = response.body_iterator
+        async def send_block(block):
+            data = "\n".join(line[5:].lstrip() for line in block.splitlines() if line.startswith("data:"))
+            if data and data != "[DONE]":
+                await websocket.send_text(data)
+
+        try:
+            async for chunk in iterator:
+                if isinstance(chunk, bytes):
+                    chunk = decoder.decode(chunk)
+                buffer += chunk
+                # Normalize only after buffering: CRLF may straddle chunks.
+                buffer = buffer.replace("\r\n", "\n")
+                while "\n\n" in buffer:
+                    block, buffer = buffer.split("\n\n", 1)
+                    await send_block(block)
+            buffer += decoder.decode(b"", final=True)
+            if buffer.strip():
+                await send_block(buffer)
+        finally:
+            close = getattr(iterator, "aclose", None)
+            if close:
+                await close()
 
     @app.websocket("/v1/responses")
     async def responses_websocket_endpoint(websocket: WebSocket):
@@ -4767,9 +4777,34 @@ def create_app(verbose: bool = False) -> FastAPI:
             )
             return
         await websocket.accept()
+        frames = asyncio.Queue(maxsize=8)
+
+        async def receive_frames():
+            try:
+                while True:
+                    try:
+                        body = await websocket.receive_json()
+                    except ValueError:
+                        await websocket.send_json({"type": "error", "status": 400,
+                            "error": {"type": "invalid_request_error", "message": "Invalid JSON frame"}})
+                        continue
+                    if frames.full():
+                        await websocket.close(code=1008, reason="Too many pending requests")
+                        return
+                    frames.put_nowait(body)
+            except WebSocketDisconnect:
+                return
+
+        reader = asyncio.create_task(receive_frames())
+        processing = None
+        queued = None
         try:
             while True:
-                body = await websocket.receive_json()
+                queued = asyncio.create_task(frames.get())
+                done, _ = await asyncio.wait({queued, reader}, return_when=asyncio.FIRST_COMPLETED)
+                if reader in done:
+                    return
+                body = queued.result()
                 if not isinstance(body, dict) or body.get("type") != "response.create":
                     await websocket.send_json({
                         "type": "error",
@@ -4813,11 +4848,23 @@ def create_app(verbose: bool = False) -> FastAPI:
                 body["stream"] = True
                 request = await _responses_request_from_websocket(websocket, body)
                 request.state.bridge_principal = principal
-                with bridge_principal_context(principal):
-                    response = await responses_endpoint(request)
-                await _send_sse_response_over_websocket(websocket, response)
+                async def process():
+                    with bridge_principal_context(principal):
+                        response = await responses_endpoint(request)
+                        await _send_sse_response_over_websocket(websocket, response)
+
+                processing = asyncio.create_task(process())
+                done, _ = await asyncio.wait({processing, reader}, return_when=asyncio.FIRST_COMPLETED)
+                if reader in done:
+                    return
+                await processing
         except WebSocketDisconnect:
             return
+        finally:
+            for task in (processing, queued, reader):
+                if task is not None:
+                    task.cancel()
+            await asyncio.gather(*(task for task in (processing, queued, reader) if task is not None), return_exceptions=True)
 
     @app.post("/v1/chat", include_in_schema=False)
     @app.post("/v1/chat/completions")
@@ -4954,8 +5001,8 @@ def create_app(verbose: bool = False) -> FastAPI:
                         first_response_ms=native_chat_first_response_ms,
                     )
                 return _bind_stream_principal(response, principal)
-            except NativePoolBusy:
-                return _native_busy_response(start_time, model, "chat", stream, request_id, target_model)
+            except NativePoolBusy as exc:
+                return _native_busy_response(start_time, model, "chat", stream, request_id, target_model, exc)
             except ChatToResponsesConversionError as exc:
                 message = str(exc)
                 _audit_event("chat.responses_conversion_error", request_id, model=model, error=message)
@@ -4966,11 +5013,14 @@ def create_app(verbose: bool = False) -> FastAPI:
                 _audit_event("chat.responses_conversion_error", request_id, model=model, error="invalid_native_response_shape")
                 _record_request(start_time, model, "chat", 502, bool(stream), message, provider="native_codex", target_model=target_model, upstream_api="responses")
                 return JSONResponse(content=build_error_response(message, "responses_upstream_error", 502), status_code=502)
+            except (NativeMetadataError, BridgeAccessError) as exc:
+                code = getattr(exc, "code", "bridge_configuration_error")
+                return JSONResponse(content=build_error_response(str(exc), code, exc.status_code), status_code=exc.status_code)
             except NativeUpstreamHTTPError as exc:
                 message = f"Native Responses upstream rejected the request (HTTP {exc.status_code}, request_id={request_id})"
                 _audit_event("chat.responses_upstream_error", request_id, model=model, status=exc.status_code)
                 _record_request(start_time, model, "chat", exc.status_code, bool(stream), message, provider="native_codex", target_model=target_model, upstream_api="responses")
-                return JSONResponse(content=build_error_response(message, "responses_upstream_error", exc.status_code), status_code=exc.status_code)
+                return JSONResponse(content=build_error_response(message, "responses_upstream_error", exc.status_code), status_code=exc.status_code, headers=exc.headers)
             except httpx.TimeoutException:
                 message = f"Native Responses upstream timed out (request_id={request_id})"
                 _audit_event("chat.responses_timeout", request_id, model=model)
@@ -5374,9 +5424,9 @@ def create_app(verbose: bool = False) -> FastAPI:
         img_url = adapter.build_image_gen_url()
         headers = adapter.get_headers(api_key)
 
-        logger.info("生图请求 → %s/%s: prompt=%.80s..., size=%s",
+        logger.info("生图请求 → %s/%s: prompt_chars=%d, size=%s",
             provider_name, gen_target,
-            body.get("prompt", "")[:80],
+            len(body.get("prompt", "")),
             body.get("size", "(provider default)"))
 
         try:

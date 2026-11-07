@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import time
+import uuid
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -22,6 +23,8 @@ from fastapi.responses import Response, StreamingResponse
 
 from .http_utils import close_http_client, make_native_async_client, send_with_connect_retries
 from .sse_observer import SSEJsonObserver
+from . import __version__
+from .access_control import require_native_access_configuration
 from .codex_auth import (
     NativeAuthError,
     load_native_credentials,
@@ -86,8 +89,6 @@ def _host_catalog_client_version(config) -> str:
     versions.append(_version_tuple(_CATALOG_VERSION_CACHE[1]))
     return ".".join(map(str, max(versions)))
 FORWARD_REQUEST_HEADERS = frozenset({
-    "authorization",
-    "chatgpt-account-id",
     "openai-beta",
     "originator",
     "session_id",
@@ -100,7 +101,6 @@ FORWARD_REQUEST_HEADERS = frozenset({
     "x-codex-turn-metadata",
     "x-codex-turn-state",
     "x-codex-window-id",
-    "x-oai-attestation",
     "x-openai-subagent",
     "x-responsesapi-include-timing-metrics",
 })
@@ -132,16 +132,12 @@ SAFE_RESPONSE_HEADERS = frozenset({
 class NativeUpstreamHTTPError(RuntimeError):
     """A non-success response from the official Codex upstream."""
 
-    def __init__(self, status_code: int, body: bytes, content_type: str = ""):
-        text = body.decode("utf-8", errors="replace").strip()
-        text = " ".join(text.split())
-        if len(text) > _MAX_UPSTREAM_ERROR_DETAIL:
-            text = text[:_MAX_UPSTREAM_ERROR_DETAIL] + "...[truncated]"
-        detail = text or "No response body returned"
-        if content_type:
-            detail = f"{content_type}: {detail}"
-        super().__init__(f"Official upstream HTTP {status_code}: {detail}")
+    def __init__(self, status_code: int, body: bytes, content_type: str = "", headers=None):
+        # Upstream bodies may echo prompts or credentials. Keep status semantics
+        # without copying those bodies into audit/errors/usage records.
+        super().__init__(f"Official upstream HTTP {status_code}")
         self.status_code = status_code
+        self.headers = _response_headers(httpx.Headers(headers or {}))
 
 
 class _NativeStreamingResponse(StreamingResponse):
@@ -184,21 +180,48 @@ def _usage_trace_fields(response: dict[str, Any]) -> dict[str, Any]:
     return {"usage": usage, "tokens": total}
 
 
+class NativeMetadataError(ValueError):
+    code = "invalid_native_metadata"
+    status_code = 400
+
+
+def _validated_native_metadata(headers) -> dict[str, str]:
+    headers = httpx.Headers(headers)
+    result = {}
+    for name in FORWARD_REQUEST_HEADERS:
+        values = headers.get_list(name)
+        if not values:
+            continue
+        if len(values) != 1:
+            raise NativeMetadataError("Duplicate native metadata header")
+        value = values[0]
+        if not value or len(value) > 4096 or any(ord(c) < 32 or ord(c) > 126 for c in value):
+            raise NativeMetadataError("Invalid native metadata header")
+        if name in {"session_id", "session-id", "thread-id", "x-client-request-id",
+                    "x-codex-installation-id", "x-codex-window-id", "x-codex-parent-thread-id", "originator"}:
+            if not re.fullmatch(r"[A-Za-z0-9._:/+-]{1,256}", value):
+                raise NativeMetadataError("Invalid native identifier header")
+        result[name] = value
+    if "session_id" in result and "session-id" in result and result["session_id"] != result["session-id"]:
+        raise NativeMetadataError("Conflicting session metadata headers")
+    result.setdefault("x-client-request-id", str(uuid.uuid4()))
+    return result
+
+
 def native_request_headers(headers, config=None) -> dict[str, str]:
     forwarded = {
         "content-type": "application/json",
         "accept": "text/event-stream, application/json",
         "accept-encoding": "identity",
+        "user-agent": f"LAN-Bridge/{__version__}",
     }
-    for name in FORWARD_REQUEST_HEADERS:
-        value = headers.get(name)
-        if value is not None:
-            forwarded[name] = value
+    forwarded.update(_validated_native_metadata(headers))
     if config is not None:
         if not native_auth_injection_enabled(config):
             raise NativeAuthError(
                 "Host Codex login injection is disabled; enable it on the bridge computer"
             )
+        require_native_access_configuration(config)
         if not _is_official_openai_url(_native_base_url(config)):
             raise NativeAuthError(
                 "Host login injection is restricted to official OpenAI and ChatGPT upstreams"
@@ -344,26 +367,7 @@ def _repair_orphan_tool_outputs(input_items: list[Any]) -> list[Any]:
         if isinstance(item, dict) and item.get("type") in _TOOL_OUTPUT_TYPES:
             output_ids = _tool_item_ids(item)
             if not output_ids or call_ids.isdisjoint(output_ids):
-                # Preserve the result as tool-originated data. A synthetic call
-                # record retains the linkage and explicitly marks its action as
-                # unknown, instead of upgrading tool text into a user message.
-                call_id = next(iter(sorted(output_ids)), f"orphan_{len(repaired)}")
-                call_item_id = "fc_" + hashlib.sha256(call_id.encode("utf-8")).hexdigest()[:32]
-                repaired.append({
-                    "type": "function_call",
-                    "id": call_item_id,
-                    "call_id": call_id,
-                    "name": "prior_tool_call_unavailable",
-                    "arguments": json.dumps({
-                        "source": "orphan_tool_history",
-                        "execution_status": "unknown",
-                    }),
-                    "status": "completed",
-                })
-                normalized_output = copy.deepcopy(item)
-                normalized_output.setdefault("call_id", call_id)
-                repaired.append(normalized_output)
-                continue
+                raise NativeMetadataError("Tool output has no matching call in this Bridge key's history")
         repaired.append(item)
     return repaired
 
@@ -444,6 +448,8 @@ def _native_context_put(
     global _NATIVE_CONTEXT_CACHE_BYTES
     if not response_id:
         return
+    if isinstance(input_items, str):
+        input_items = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": input_items}]}]
     encoded = json.dumps(
         [*input_items, *output_items],
         ensure_ascii=False,
@@ -493,6 +499,8 @@ def prepare_provider_responses_payload(
 
     prior_input = _native_context_get(previous_id, access_key_id)
     current_input = normalized.get("input")
+    if isinstance(current_input, str) and prior_input:
+        current_input = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": current_input}]}]
     normalized.pop("previous_response_id", None)
     if prior_input is not None and isinstance(current_input, list):
         normalized["input"] = [*prior_input, *current_input]
@@ -557,6 +565,8 @@ def _prepare_native_responses_payload(
         else None
     )
     current_input = normalized.get("input")
+    if isinstance(current_input, str) and prior_input:
+        current_input = [{"type": "message", "role": "user", "content": [{"type": "input_text", "text": current_input}]}]
     if not isinstance(current_input, list):
         return normalized
     normalized["input"] = _repair_orphan_tool_outputs([
@@ -605,8 +615,17 @@ def _native_base_url(config) -> str:
 
 
 def _is_official_openai_url(url: str) -> bool:
-    hostname = (urlsplit(url).hostname or "").lower().rstrip(".")
-    return hostname in {"openai.com", "chatgpt.com"} or hostname.endswith((".openai.com", ".chatgpt.com"))
+    try:
+        parsed = urlsplit(url)
+        return (
+            parsed.scheme == "https" and parsed.hostname == "chatgpt.com"
+            and parsed.port in (None, 443) and parsed.username is None
+            and parsed.password is None and not parsed.query and not parsed.fragment
+            and parsed.path == "/backend-api/codex"
+            and not any(c.isspace() or c == "\\" for c in url)
+        )
+    except ValueError:
+        return False
 
 
 def _native_client(config, timeout: httpx.Timeout) -> httpx.AsyncClient:
@@ -620,11 +639,19 @@ def _native_client(config, timeout: httpx.Timeout) -> httpx.AsyncClient:
     timeout.pool = min(timeout.pool if timeout.pool is not None else pool_wait, pool_wait)
     pool = getattr(config, "_native_http_pool", None)
     if pool is not None:
-        if server.get("native_connection_pool", True):
-            url = httpx.URL(_native_base_url(config))
-            return pool.lease((url.scheme, url.host, url.port), proxy_url, timeout)
-        pool.retire()
+        if not server.get("native_connection_pool", True):
+            pool.retire()
+        url = httpx.URL(_native_base_url(config))
+        return pool.lease((url.scheme, url.host, url.port), proxy_url, timeout)
     return make_native_async_client(timeout=timeout, proxy_url=proxy_url)
+
+
+def _key_limited_client(client, config, access_key_id):
+    from .native_pool import NativeKeyLimiter, KeyLimitedNativeClient, native_capacity_settings
+    limiter = getattr(config, "_native_key_limiter", None)
+    if limiter is None:
+        config._native_key_limiter = limiter = NativeKeyLimiter()
+    return KeyLimitedNativeClient(client, limiter, access_key_id, native_capacity_settings(config))
 
 
 async def proxy_native_responses(
@@ -640,6 +667,12 @@ async def proxy_native_responses(
     """Forward a Responses request and stream upstream bytes without SSE reconstruction."""
     if upstream_path not in {"responses", "responses/compact"}:
         raise ValueError(f"Unsupported native Responses path: {upstream_path}")
+    for name, types in {"model": (str,), "input": (str, list), "tools": (list,),
+                        "tool_choice": (str, dict), "stream": (bool,),
+                        "previous_response_id": (str, type(None)), "reasoning": (dict, type(None)),
+                        "metadata": (dict, type(None))}.items():
+        if name in body and not isinstance(body[name], types):
+            raise NativeMetadataError(f"Invalid Responses field type: {name}")
     server = getattr(config, "data", {}).get("server", {})
     timeout_seconds = float(server.get("native_stream_timeout", 600))
 
@@ -663,7 +696,7 @@ async def proxy_native_responses(
             and cached_response_owner(continuation_id, access_key_id) is not None
         )
 
-    client = _native_client(config, httpx.Timeout(timeout_seconds, connect=15.0))
+    client = _key_limited_client(_native_client(config, httpx.Timeout(timeout_seconds, connect=15.0)), config, access_key_id)
 
     if on_trace is not None:
         prepared_input = upstream_payload.get("input", [])
@@ -691,18 +724,21 @@ async def proxy_native_responses(
 
     try:
         upstream_request = build_upstream_request()
+        if on_trace is not None:
+            on_trace("request_metadata", {"client_request_id_hash": hashlib.sha256(upstream_request.headers["x-client-request-id"].encode()).hexdigest()[:16] if "x-client-request-id" in upstream_request.headers else ""})
         upstream = await send_with_connect_retries(client, upstream_request, stream=True)
     except BaseException:
         await close_http_client(client)
         raise
 
-    if upstream.status_code >= 400:
+    if upstream.status_code >= 300:
         try:
             error_body = await upstream.aread()
             raise NativeUpstreamHTTPError(
                 upstream.status_code,
                 error_body,
                 upstream.headers.get("content-type", ""),
+                upstream.headers,
             )
         finally:
             await close_http_client(client, upstream)
@@ -733,12 +769,7 @@ async def proxy_native_responses(
                 on_trace("response_id", {"response_id": response_id, "event_type": event_type})
             if event_type in {"error", "response.failed", "response.incomplete"}:
                 failed = True
-                detail = response.get("error") or event.get("error") or response.get("incomplete_details") or {}
-                if isinstance(detail, dict):
-                    stream_error = str(detail.get("message") or detail.get("reason") or detail.get("code") or event.get("message") or event_type)
-                else:
-                    stream_error = str(detail or event.get("message") or event_type)
-                stream_error = stream_error[:_MAX_UPSTREAM_ERROR_DETAIL]
+                stream_error = event_type
                 usage_fields = _usage_trace_fields(response)
             if upstream_path == "responses" and event_type == "response.completed" and isinstance(response_id, str):
                 completed = True
@@ -772,13 +803,15 @@ async def proxy_native_responses(
             raise
         except Exception as exc:
             failed = True
-            stream_error = str(exc)[:_MAX_UPSTREAM_ERROR_DETAIL] or type(exc).__name__
+            stream_error = type(exc).__name__
             invalidate = getattr(client, "invalidate", None)
             if isinstance(exc, httpx.TransportError) and callable(invalidate):
                 invalidate(type(exc).__name__)
             raise
         finally:
             try:
+                if failed or cancelled:
+                    client.mark_failed()
                 if on_trace is not None:
                     on_trace("stream_finished", {"completed": completed, "failed": failed, "cancelled": cancelled, "error": stream_error, **usage_fields})
             finally:
@@ -1107,7 +1140,8 @@ async def fetch_merged_models(request: Request, config) -> Response:
             headers = native_request_headers(request.headers, config)
             # Pool leases are single-request objects. Each confirmation/retry
             # needs its own lease, while the underlying pool keeps connections.
-            client = _native_client(config, httpx.Timeout(5.0, connect=2.0))
+            from .middleware import current_bridge_principal
+            client = _key_limited_client(_native_client(config, httpx.Timeout(5.0, connect=2.0)), config, current_bridge_principal().key_id)
             upstream = await client.get(url, params=query, headers=headers)
             if upstream.is_success:
                 try:

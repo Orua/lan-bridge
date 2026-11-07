@@ -17,6 +17,7 @@ from code_cn_bridge.native_proxy import (
     _native_context_put,
     _prepare_native_responses_payload,
     NativeUpstreamHTTPError,
+    NativeMetadataError,
     _native_client,
     custom_model_info,
     custom_model_context_settings,
@@ -43,7 +44,7 @@ from code_cn_bridge import server
 class FakeConfig:
     def __init__(self):
         self._data = {
-            "access_control": {"enabled": False},
+            "access_control": {"enabled": True},
             "server": {
                 "native_codex_base_url": "https://chatgpt.com/backend-api/codex",
                 "native_auth_injection": {"enabled": True},
@@ -93,6 +94,9 @@ class FakeConfig:
 
 class UnifiedRoutingTests(unittest.TestCase):
     def setUp(self):
+        enabled_keys = patch("code_cn_bridge.access_control.enabled_access_keys_exist", return_value=True)
+        enabled_keys.start()
+        self.addCleanup(enabled_keys.stop)
         credentials = NativeCredentials(
             access_token="HOST_OPENAI_OAUTH",
             account_id="account-host",
@@ -630,42 +634,15 @@ class UnifiedRoutingTests(unittest.TestCase):
         self.assertEqual(captured[0]["input"][0]["type"], "custom_tool_call")
         self.assertEqual(captured[0]["input"][1]["type"], "custom_tool_call_output")
 
-    def test_native_proxy_repairs_orphan_tool_output_before_first_request(self):
-        captured = []
-
-        async def handler(request: httpx.Request) -> httpx.Response:
-            captured.append(json.loads(request.content))
-            return httpx.Response(200, json={"id": "resp_recovered", "output": []})
-
-        request = Request({
-            "type": "http",
-            "method": "POST",
-            "path": "/v1/responses",
-            "headers": [(b"authorization", b"Bearer OPENAI_OAUTH")],
-        })
-        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    def test_native_proxy_rejects_orphan_without_fabricating_tool_call(self):
+        client = AsyncMock()
+        request = Request({"type": "http", "method": "POST", "path": "/v1/responses", "headers": []})
         with patch("code_cn_bridge.native_proxy._native_client", return_value=client):
-            response = asyncio.run(proxy_native_responses(
-                request,
-                {
-                    "model": "gpt-5.6-sol",
-                    "previous_response_id": "resp_third_party",
-                    "input": [{
-                        "type": "custom_tool_call_output",
-                        "call_id": "call_old",
-                        "output": "recoverable output",
-                    }],
-                },
-                "gpt-5.6-sol",
-                FakeConfig(),
-            ))
-
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(len(captured), 1)
-        self.assertNotIn("previous_response_id", captured[0])
-        self.assertEqual(captured[0]["input"][0]["type"], "function_call")
-        self.assertEqual(captured[0]["input"][0]["call_id"], "call_old")
-        self.assertEqual(captured[0]["input"][1]["type"], "custom_tool_call_output")
+            with self.assertRaises(NativeMetadataError):
+                asyncio.run(proxy_native_responses(request, {"input": [{
+                    "type": "function_call_output", "call_id": "missing", "output": "result",
+                }]}, "gpt-5.6-sol", FakeConfig()))
+        client.send.assert_not_called()
 
     def test_native_context_cache_expands_incremental_tool_continuation(self):
         response_id = "resp_cached_tool_round_trip"
@@ -905,30 +882,15 @@ class UnifiedRoutingTests(unittest.TestCase):
 
         self.assertEqual(payload["input"][0]["id"], "tsc_native_item")
 
-    def test_native_payload_converts_orphan_tool_output_to_context(self):
-        payload = normalize_native_payload({
-            "input": [{
-                "type": "custom_tool_call_output",
-                "call_id": "call_missing",
-                "output": [{"type": "input_text", "text": "existing session result"}],
-            }],
-        }, "gpt-5.6-sol")
+    def test_native_payload_rejects_orphan_tool_output(self):
+        with self.assertRaises(NativeMetadataError):
+            normalize_native_payload({"input": [{
+                "type": "custom_tool_call_output", "call_id": "call_missing", "output": "old result",
+            }]}, "gpt-5.6-sol")
 
-        self.assertEqual(payload["input"][0]["type"], "function_call")
-        self.assertEqual(payload["input"][0]["name"], "prior_tool_call_unavailable")
-        self.assertEqual(payload["input"][0]["call_id"], "call_missing")
-        self.assertEqual(payload["input"][1]["type"], "custom_tool_call_output")
-        self.assertIn("existing session result", json.dumps(payload["input"]))
-
-    def test_native_payload_converts_tool_output_without_an_id(self):
-        payload = normalize_native_payload({
-            "input": [{"type": "function_call_output", "output": "missing id result"}],
-        }, "gpt-5.6-sol")
-
-        self.assertEqual(payload["input"][0]["type"], "function_call")
-        self.assertEqual(payload["input"][0]["name"], "prior_tool_call_unavailable")
-        self.assertEqual(payload["input"][1]["type"], "function_call_output")
-        self.assertEqual(payload["input"][1]["output"], "missing id result")
+    def test_native_payload_rejects_tool_output_without_an_id(self):
+        with self.assertRaises(NativeMetadataError):
+            normalize_native_payload({"input": [{"type": "function_call_output", "output": "no id"}]}, "gpt-5.6-sol")
 
     def test_catalog_merges_custom_text_models_without_generation_models(self):
         cfg = FakeConfig()
@@ -1522,7 +1484,7 @@ class UnifiedRoutingTests(unittest.TestCase):
             )
 
         self.assertEqual(response.status_code, 400)
-        self.assertIn("invalid input item", response.json()["error"]["message"])
+        self.assertEqual("Official upstream HTTP 400", response.json()["error"]["message"])
         self.assertTrue(any(
             call.args[0] == "responses.native_upstream_error"
             for call in audit_event.call_args_list

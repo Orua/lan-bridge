@@ -213,6 +213,21 @@ def enabled_access_keys_exist(config) -> bool:
     )
 
 
+def require_native_access_configuration(config) -> None:
+    """Recheck live configuration at every credential-injection boundary."""
+    from .codex_auth import native_auth_injection_enabled
+    if not native_auth_injection_enabled(config):
+        return
+    try:
+        valid = access_control_enabled(config) and enabled_access_keys_exist(config)
+    except BridgeAccessError:
+        valid = False
+    if not valid:
+        raise BridgeAccessError(
+            "Host login injection requires access control and an enabled Bridge key", 503
+        )
+
+
 def normalize_allowed_models(value: Any) -> list[str]:
     if not isinstance(value, (list, tuple, set)):
         raise ValueError("allowed_models must be a list")
@@ -287,6 +302,7 @@ def authenticate_bridge_headers(
     config,
 ) -> BridgePrincipal:
     """Authenticate a bridge bearer key, or return unmanaged access when disabled."""
+    require_native_access_configuration(config)
     if not access_control_enabled(config):
         return ANONYMOUS_PRINCIPAL
     if not enabled_access_keys_exist(config):

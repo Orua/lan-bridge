@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import time
 from collections import OrderedDict
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 
@@ -15,13 +16,124 @@ from .http_utils import make_native_async_client
 logger = logging.getLogger("lan-bridge.http")
 
 
+def native_capacity_settings(config):
+    """An opt-in preset; existing installations retain their capacities."""
+    server = getattr(config, "data", getattr(config, "_data", {})).get("server", {})
+    personal = server.get("native_usage_preset") == "personal"
+    return {
+        "max_active": 2 if personal else int(server.get("native_max_active", 32)),
+        "max_waiters": 4 if personal else int(server.get("native_max_waiters", 128)),
+        "wait_timeout": float(server.get("native_pool_wait_timeout", 10)),
+        "key_active": int(server.get("native_per_key_max_active", 2 if personal else 0)),
+        "key_rpm": int(server.get("native_per_key_requests_per_minute", 30 if personal else 0)),
+    }
+
+
 class NativePoolBusy(httpx.HTTPError):
     """Capacity was not acquired; the business request has not been sent."""
 
     code = "native_upstream_busy"
+    status_code = 503
+    retry_after = 2
 
     def __init__(self):
         super().__init__("Official upstream is busy; its bounded queue is full or timed out. Retry later.")
+
+
+class NativeKeyBusy(NativePoolBusy):
+    code = "native_key_rate_limited"
+    status_code = 429
+
+    def __init__(self, retry_after=2):
+        httpx.HTTPError.__init__(self, "Bridge key native request limit exceeded; retry later")
+        self.retry_after = retry_after
+
+
+class NativeKeyLimiter:
+    """Event-loop owned counters; identities are managed key IDs, never secrets."""
+    def __init__(self):
+        self.records = OrderedDict()
+
+    def acquire(self, key_id, settings):
+        now = time.monotonic()
+        if key_id not in self.records:
+            if len(self.records) >= 2048:
+                stale = next((key for key, rec in self.records.items() if rec["active"] == 0 and now - rec["window_start"] >= 60), None)
+                if stale is None:
+                    raise NativeKeyBusy(60)
+                del self.records[stale]
+            self.records[key_id] = dict(active=0, peak_active=0, requests=0, failures=0, rejected=0, window_start=now, window_requests=0)
+        rec = self.records[key_id]
+        self.records.move_to_end(key_id)
+        if now - rec["window_start"] >= 60:
+            rec["window_start"], rec["window_requests"] = now, 0
+        if settings["key_active"] > 0 and rec["active"] >= settings["key_active"]:
+            rec["rejected"] += 1
+            raise NativeKeyBusy()
+        if settings["key_rpm"] > 0 and rec["window_requests"] >= settings["key_rpm"]:
+            rec["rejected"] += 1
+            raise NativeKeyBusy(max(1, int(60 - (now - rec["window_start"])) + 1))
+        rec["active"] += 1
+        rec["peak_active"] = max(rec["peak_active"], rec["active"])
+        rec["requests"] += 1
+        rec["window_requests"] += 1
+        return rec
+
+    def snapshot(self):
+        return {key: {**rec, "failure_rate": rec["failures"] / rec["requests"] if rec["requests"] else 0}
+                for key, rec in self.records.items()}
+
+
+class KeyLimitedNativeClient:
+    def __init__(self, client, limiter, key_id, settings):
+        self.client, self.limiter, self.key_id, self.settings = client, limiter, key_id, settings
+        self.record = None
+        self.failed = False
+        self.closed = False
+
+    def build_request(self, *args, **kwargs):
+        return self.client.build_request(*args, **kwargs)
+
+    def invalidate(self, reason):
+        invalidate = getattr(self.client, "invalidate", None)
+        if callable(invalidate):
+            invalidate(reason)
+
+    def mark_failed(self):
+        self.failed = True
+
+    async def send(self, request, **kwargs):
+        if self.record is None:
+            self.record = self.limiter.acquire(self.key_id, self.settings)
+        try:
+            response = await self.client.send(request, **kwargs)
+            self.failed = response.status_code >= 300
+            return response
+        except BaseException:
+            self.failed = True
+            raise
+
+    async def get(self, url, **kwargs):
+        if self.record is None:
+            self.record = self.limiter.acquire(self.key_id, self.settings)
+        try:
+            response = await self.client.get(url, **kwargs)
+            self.failed = response.status_code >= 300
+            return response
+        except BaseException:
+            self.failed = True
+            raise
+
+    async def aclose(self):
+        if self.closed:
+            return
+        self.closed = True
+        try:
+            await self.client.aclose()
+        finally:
+            if self.record is not None:
+                self.record["active"] -= 1
+                self.record["failures"] += int(self.failed)
 
 
 class _NoCookies(DefaultCookiePolicy):

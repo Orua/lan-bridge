@@ -208,7 +208,10 @@ const Settings: React.FC = () => {
             <label>{tl('settings.auditLog')}</label>
             <input value={form.audit_log_path}
               onChange={e => setForm({ ...form, audit_log_path: e.target.value })}
-              placeholder={tl(['留空则不写审计日志', 'Leave empty to disable audit logging'])} />
+              placeholder={tl(['留空使用默认审计位置', 'Leave empty for the default audit location'])} />
+            <p role="status" className="text-muted">{settings?.server.diagnostics?.content_capture_active
+              ? tl(['正文诊断采集已临时开启，可能包含私人内容。到期自动停止；保存的诊断文件最长保留一小时。', 'Temporary content capture is active and may include private content. It stops at expiry; diagnostic files are retained for at most one hour.'])
+              : tl(['正文采集已关闭，审计仅保留元信息。', 'Content capture is off. Audit records contain metadata only.'])}</p>
           </div>
         </div>
 

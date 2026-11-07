@@ -79,7 +79,7 @@ def test_upstream_failed_event_preserves_error_and_is_not_client_cancellation():
     result, trace, _ = run_stream([raw])
     assert result == raw
     assert trace[-1][1]["failed"] and not trace[-1][1]["cancelled"]
-    assert trace[-1][1]["error"] == "at capacity"
+    assert trace[-1][1]["error"] == "response.failed"
 
 
 def test_upstream_truncation_is_not_client_cancellation():

@@ -34,10 +34,12 @@ from .stats import get_stats, RequestLog
 from .client import UpstreamClient
 from .http_utils import make_async_client, make_provider_async_client
 from .native_proxy import custom_model_context_settings, fetch_merged_models, merge_model_catalog
+from .privacy import diagnostic_policy
 from .codex_auth import NativeAuthError, native_auth_injection_enabled, resolve_auth_file
 from .access_control import (
     BridgeAccessError,
     access_control_enabled,
+    require_native_access_configuration,
     get_access_key_store,
     public_access_key_record,
 )
@@ -236,6 +238,7 @@ async def get_status():
         "version": __version__,
         "stats": stats.get_summary(),
         "native_pool": getattr(cfg, "_native_http_pool", None).snapshot() if getattr(cfg, "_native_http_pool", None) else None,
+        "native_keys": getattr(cfg, "_native_key_limiter", None).snapshot() if getattr(cfg, "_native_key_limiter", None) else {},
     }
 
 
@@ -1008,6 +1011,7 @@ async def get_settings():
             "auto_start": server_cfg.get("auto_start", False),
             "close_to_tray": server_cfg.get("close_to_tray", True),
             "audit_log_path": audit_log_path,
+            "diagnostics": diagnostic_policy(cfg),
             "codex_official_proxy_url": server_cfg.get("codex_official_proxy_url", ""),
             "native_auth_injection": {
                 "enabled": bool(native_auth.get("enabled", False)),
@@ -1399,7 +1403,11 @@ async def import_config(data: dict):
             access_control.pop("keys", None)
         with _edit_config(cfg) as config_data:
             _deep_merge(config_data, new_data)
+            from types import SimpleNamespace
+            require_native_access_configuration(SimpleNamespace(data=config_data))
         return {"status": "ok"}
+    except BridgeAccessError as exc:
+        raise HTTPException(status_code=503, detail="bridge_configuration_error") from exc
     except Exception as exc:
         return {"error": str(exc)}, 400
 

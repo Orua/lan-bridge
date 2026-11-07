@@ -17,6 +17,7 @@ from .access_control import (
     BridgeAccessError,
     BridgePrincipal,
     authenticate_bridge_headers,
+    require_native_access_configuration,
 )
 
 logger = logging.getLogger("lan-bridge")
@@ -105,6 +106,7 @@ class BridgeAccessMiddleware(BaseHTTPMiddleware):
             from .config import get_config
 
             try:
+                require_native_access_configuration(get_config())
                 asr = getattr(request.app.state, "local_asr", None)
                 principal = asr.authenticate_demo(request.headers, request.url.path) if asr else None
                 if principal is None:

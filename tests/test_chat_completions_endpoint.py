@@ -258,7 +258,7 @@ class ChatCompletionsEndpointTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(upstream.requests[0]["messages"][0]["content"], "hello")
 
-    def test_chat_endpoint_captures_full_workbuddy_request_text(self):
+    def test_chat_endpoint_captures_workbuddy_metadata_only(self):
         adapter = _FakeAdapter()
         upstream = _FakeClient()
 
@@ -294,8 +294,9 @@ class ChatCompletionsEndpointTests(unittest.TestCase):
             self.assertEqual(response.status_code, 200)
             self.assertEqual(len(captures), 1)
             capture = json.loads(captures[0].read_text(encoding="utf-8"))
-            self.assertIn("hello capture", capture["body_text_redacted"])
-            self.assertEqual(capture["headers_redacted"]["authorization"], "***")
+            self.assertNotIn("hello capture", json.dumps(capture))
+            self.assertNotIn("body_text_redacted", capture)
+            self.assertNotIn("headers_redacted", capture)
             self.assertNotIn("should-not-be-written", json.dumps(capture, ensure_ascii=False))
 
     def test_chat_endpoint_audits_invalid_json_body(self):

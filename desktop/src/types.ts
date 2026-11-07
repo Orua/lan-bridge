@@ -79,6 +79,7 @@ export interface ServerSettings {
     auto_start: boolean;
     close_to_tray: boolean;
     audit_log_path: string;
+    diagnostics?: { content_capture_active: boolean; capture_until: number; max_body_bytes: number };
     codex_official_proxy_url: string;
     native_auth_injection: {
       enabled: boolean;

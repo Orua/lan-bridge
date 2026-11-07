@@ -10,6 +10,7 @@ from typing import Any
 
 import httpx
 import anyio
+from . import __version__
 
 
 logger = logging.getLogger("lan-bridge.http")
@@ -37,6 +38,8 @@ async def send_with_connect_retries(
                 return await client.send(request, stream=stream)
             except (httpx.ConnectTimeout, httpx.ConnectError) as exc:
                 exc.bridge_connect_stage = stage
+                if not (stage == "connection_setup" or any(part in stage for part in ("connect_tcp", "start_tls", "connect_unix_socket"))):
+                    raise
                 if attempt == 2:
                     logger.warning("Upstream connection exhausted host=%s stage=%s error=%s", request.url.host, stage, type(exc).__name__)
                     raise
@@ -123,7 +126,11 @@ def make_native_async_client(*, proxy_url: str = "", **kwargs: Any) -> httpx.Asy
     if "proxy" in kwargs or "proxies" in kwargs:
         raise ValueError("Pass the official OpenAI proxy through proxy_url only")
     kwargs["trust_env"] = False
-    kwargs.setdefault("verify", _ssl_verify())
+    kwargs["verify"] = _ssl_verify()
+    kwargs["follow_redirects"] = False
+    headers = httpx.Headers(kwargs.pop("headers", {}))
+    headers["user-agent"] = f"LAN-Bridge/{__version__}"
+    kwargs["headers"] = headers
     if proxy_url:
         kwargs["proxy"] = proxy_url
     return httpx.AsyncClient(**kwargs)

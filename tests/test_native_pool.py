@@ -198,7 +198,8 @@ def test_proxy_hot_change_and_disable_retire_without_cutting_active_request():
         assert old._entry is not new._entry
         cfg.data["server"]["native_connection_pool"] = False
         direct = _native_client(cfg, httpx.Timeout(10))
-        assert isinstance(direct, httpx.AsyncClient)
+        # Disabling reuse retains shared admission and cancellation accounting.
+        assert direct._pool is pool
         await direct.aclose()
         old_entry, new_entry = old._entry, new._entry
         await old.aclose()

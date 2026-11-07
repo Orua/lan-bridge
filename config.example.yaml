@@ -12,6 +12,16 @@ server:
   native_max_active: 32
   native_max_waiters: 128
   native_pool_wait_timeout: 10
+  # Optional personal preset: global active=2, waiters=4; other users unchanged.
+  native_usage_preset: standard # personal | standard; global capacity applies on restart
+  # native_per_key_max_active: 0 # 0=unlimited; personal preset default 2
+  # native_per_key_requests_per_minute: 0 # standard=unlimited; personal=30
+  # Audit previews are always omitted. Temporary content captures require BOTH
+  # explicit opt-in and a future Unix timestamp no more than one hour away.
+  diagnostics:
+    capture_content: false
+    capture_until: 0
+    max_body_bytes: 16384 # hard maximum 65536; at most 10 files, one hour retention
   # Disabled by default. When enabled, LAN BRIDGE reads the bridge host's
   # file-based Codex login; clients authenticate with a managed bridge key.
   native_auth_injection:
