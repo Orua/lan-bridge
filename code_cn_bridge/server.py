@@ -34,6 +34,7 @@ from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from . import __version__
 from .local_asr import LocalASRService, create_asr_router
+from .live import create_live_router
 from .generated_images import generated_image_path, render_generated_image
 from .config import get_config, reload_config, reload_config_if_changed
 from .adapters import get_registry
@@ -3787,6 +3788,7 @@ def create_app(verbose: bool = False) -> FastAPI:
     # 注册管理 API 路由
     app.include_router(admin_router)
     app.include_router(create_asr_router(local_asr, _require_local_admin, _record_request, _audit_event))
+    app.include_router(create_live_router(get_config))
 
     # ── 路由 ─────────────────────────────────────────────────────
 
