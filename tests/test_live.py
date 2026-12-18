@@ -90,7 +90,7 @@ def bridge(monkeypatch, tmp_path):
 
 def test_speech_voices_formats_and_tail_through_app(bridge):
     cfg, headers, peer = bridge
-    with TestClient(server.create_app()) as client:
+    with TestClient(server.create_app(), client=("127.0.0.1", 50000)) as client:
         response = client.post("/v1/audio/speech", headers=headers, json={
             "input": "早上好。", "voice": "marin", "language": "普通话", "instructions": "温和",
         })
@@ -98,6 +98,17 @@ def test_speech_voices_formats_and_tail_through_app(bridge):
             "model": "classic", "input": "再见。", "voice": "cedar",
             "response_format": "pcm", "sample_rate": 16000,
         })
+        logs = client.get("/admin/api/logs").json()["logs"]
+
+    speech_logs = [entry for entry in logs if entry["endpoint"] == "audio/speech"]
+    assert len(speech_logs) == 2
+    assert [(entry["model"], entry["details"]) for entry in speech_logs] == [
+        ("classic", {"voice": "cedar", "audio_duration_seconds": 0.014}),
+        ("narrator", {"voice": "marin", "audio_duration_seconds": 0.009}),
+    ]
+    assert all(entry["status_code"] == 200 and entry["elapsed_ms"] > 0 for entry in speech_logs)
+    assert "早上好" not in str(speech_logs) and "温和" not in str(speech_logs)
+    assert audio_delta(SPEECH)["delta"] not in str(speech_logs)
 
     assert response.status_code == 200 and response.headers["content-type"] == "audio/wav"
     with wave.open(io.BytesIO(response.content), "rb") as wav:
@@ -117,7 +128,7 @@ def test_speech_voices_formats_and_tail_through_app(bridge):
 
 def test_authentication_discovery_and_model_permissions(bridge, monkeypatch):
     cfg, headers, peer = bridge
-    client = TestClient(server.create_app())
+    client = TestClient(server.create_app(), client=("127.0.0.1", 50000))
     capability = "/v1/live/capabilities"
     assert client.get(capability).status_code == 401
     assert client.post("/v1/audio/speech", headers={"Authorization": "Bearer invalid"}).status_code == 401
@@ -128,6 +139,10 @@ def test_authentication_discovery_and_model_permissions(bridge, monkeypatch):
     assert client.post("/v1/audio/speech", headers=headers, json={
         "model": "disabled", "input": "Test",
     }).status_code == 404
+    entry = client.get("/admin/api/logs").json()["logs"][0]
+    assert entry["model"] == "disabled" and entry["status_code"] == 404
+    assert entry["error"] == "live_model_not_found"
+    assert entry["details"] == {"voice": "marin", "audio_duration_seconds": None}
 
     # Exercise scoped principals without changing the application's existing key policy.
     monkeypatch.setattr(live, "authenticate_bridge_headers", lambda *_: BridgePrincipal(

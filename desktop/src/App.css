@@ -381,6 +381,8 @@ input, select, textarea, button {
   font-size: 12px; user-select: text;
 }
 .log-entry.error { background: rgba(248,113,113,0.05); }
+.log-entry.speech { flex-wrap: wrap; }
+.log-speech { color: var(--text-secondary); overflow-wrap: anywhere; }
 .log-time { color: var(--text-muted); min-width: 70px; user-select: text; }
 .log-badge { padding: 1px 7px; border-radius: 8px; font-size: 11px; font-weight: 500; min-width: 40px; text-align: center; }
 .log-badge.running { background: rgba(52,211,153,0.15); color: var(--success); }

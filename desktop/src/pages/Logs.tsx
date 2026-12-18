@@ -86,7 +86,7 @@ const Logs: React.FC = () => {
       <div className="log-list" ref={listRef}>
         {logs.length === 0 && <p className="muted">{tl('logs.empty')}</p>}
         {logs.map((log, i) => (
-          <div key={i} className={`log-entry ${log.status_code >= 400 ? 'error' : ''}`}>
+          <div key={i} className={`log-entry ${log.endpoint === 'audio/speech' ? 'speech' : ''} ${log.status_code >= 400 ? 'error' : ''}`}>
             <span className="log-time">{log.time}</span>
             <span className={`log-badge ${log.status_code < 400 ? 'running' : 'stopped'}`}>
               {log.status_code}
@@ -95,8 +95,15 @@ const Logs: React.FC = () => {
             <span className="log-model">{log.model}</span>
             {log.provider && <span className="log-provider">{log.provider}/{log.target_model}</span>}
             <span className="log-endpoint" title={`${tl(['入站接口', 'Inbound endpoint'])}: ${log.endpoint}`}>
-              {log.upstream_api || log.endpoint}
+              {log.endpoint === 'audio/speech' ? log.endpoint : log.upstream_api || log.endpoint}
             </span>
+            {log.endpoint === 'audio/speech' && log.details && (
+              <span className="log-speech">
+                {tl(['音色', 'Voice'])} {log.details.voice || '—'}
+                {' · '}{tl(['音频时长', 'Audio duration'])}{' '}
+                {log.details.audio_duration_seconds == null ? '—' : `${log.details.audio_duration_seconds} s`}
+              </span>
+            )}
             <span className="log-elapsed">{log.elapsed_ms}ms</span>
             {log.tokens > 0 && <span className="log-tokens">{log.tokens} tokens</span>}
             {log.error && <span className="log-error">{log.error}</span>}

@@ -131,6 +131,10 @@ export interface RequestLogEntry {
   target_model: string;
   upstream_api: 'chat' | 'responses' | string;
   client_ip: string;
+  details?: {
+    voice?: string | null;
+    audio_duration_seconds?: number | null;
+  };
 }
 
 export interface TestResult {

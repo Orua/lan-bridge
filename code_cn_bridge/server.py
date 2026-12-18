@@ -3788,7 +3788,7 @@ def create_app(verbose: bool = False) -> FastAPI:
     # 注册管理 API 路由
     app.include_router(admin_router)
     app.include_router(create_asr_router(local_asr, _require_local_admin, _record_request, _audit_event))
-    app.include_router(create_live_router(get_config))
+    app.include_router(create_live_router(get_config, _record_request))
 
     # ── 路由 ─────────────────────────────────────────────────────
 

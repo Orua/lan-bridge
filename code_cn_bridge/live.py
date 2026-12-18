@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import struct
+import time
 import wave
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -47,6 +48,7 @@ LIVE_FORMATS = [
 ]
 SPEECH_RATES = (24000, 16000)
 DEFAULT_RATE = SPEECH_RATES[0]
+DEFAULT_VOICE = "marin"
 START_TIMEOUT = 10.0
 FIRST_AUDIO_TIMEOUT = 12.0
 SPEECH_TIMEOUT = 60.0
@@ -69,6 +71,7 @@ class LiveError(Exception):
 class LiveRoute:
     model: str
     api_key: str = field(repr=False)
+    alias: str
 
 
 class CustomVoice(BaseModel):
@@ -179,7 +182,7 @@ def _route(config, principal: BridgePrincipal, model: str | None) -> LiveRoute:
     target = models.get(model)
     if target is None:
         raise LiveError(404, "live_model_not_found", "The requested Live model is not enabled on the Bridge")
-    return LiveRoute(target, _provider_key(config))
+    return LiveRoute(target, _provider_key(config), model)
 
 
 def _error_response(exc: LiveError) -> JSONResponse:
@@ -482,7 +485,7 @@ async def _relay_native(websocket: WebSocket, route: LiveRoute, startup: dict) -
     await _race(read_client(), connect_and_relay())
 
 
-def create_live_router(get_config: Callable) -> APIRouter:
+def create_live_router(get_config: Callable, record_request: Callable | None = None) -> APIRouter:
     router = APIRouter()
 
     @router.get("/v1/live/capabilities")
@@ -497,7 +500,7 @@ def create_live_router(get_config: Callable) -> APIRouter:
                 "models": [{"id": alias, "upstream_model": target} for alias, target in models.items()],
                 "default_model": _default_model(config, models),
                 "voices": VOICE_NAMES,
-                "default_voice": "marin",
+                "default_voice": DEFAULT_VOICE,
                 "custom_voices": True,
                 "websocket_audio_formats": LIVE_FORMATS,
                 "speech_response_formats": ["wav", "pcm"],
@@ -510,28 +513,60 @@ def create_live_router(get_config: Callable) -> APIRouter:
         200: {"content": {"audio/wav": {}, "application/octet-stream": {}}},
     })
     async def speech(request: Request):
+        started = time.time()
+        status, error = 500, "internal_error"
+        model, target_model, provider, voice = "unknown", "", "", None
+        duration = None
         try:
             config = get_config()
             principal = _principal(request.headers, config)
             body = await _read_speech_request(request)
+            # Only log recognized metadata. Never include input, instructions or PCM.
+            if body.model in config.model_mapping or body.model in config.data.get("model_redirects", {}):
+                model = body.model
+            if isinstance(body.voice, CustomVoice):
+                voice = body.voice.id if re.fullmatch(r"voice_[A-Za-z0-9_-]+", body.voice.id) else "custom"
+            elif body.voice is None or body.voice in VOICE_NAMES:
+                voice = body.voice or DEFAULT_VOICE
             route = _route(config, principal, body.model)
+            model, target_model = route.alias, route.model
+            provider = _settings(config).get("provider", "openai_api")
             pcm = await asyncio.wait_for(
                 _race(_wait_for_http_disconnect(request), _render_speech(route, body)),
                 SPEECH_TIMEOUT,
             )
             if pcm is None:
+                status, error = 499, "client_disconnected"
                 return Response(status_code=499)
             headers = {"Cache-Control": "no-store"}
             if body.response_format == "pcm":
                 headers["X-Audio-Sample-Rate"] = str(body.sample_rate)
-                return Response(pcm, media_type="application/octet-stream", headers=headers)
-            return Response(_wave_bytes(pcm, body.sample_rate), media_type="audio/wav", headers=headers)
+                response = Response(pcm, media_type="application/octet-stream", headers=headers)
+            else:
+                response = Response(_wave_bytes(pcm, body.sample_rate), media_type="audio/wav", headers=headers)
+            duration = round(len(pcm) / (2 * body.sample_rate), 3)
+            status, error = response.status_code, ""
+            return response
         except ClientDisconnect:
+            status, error = 499, "client_disconnected"
             return Response(status_code=499)
+        except asyncio.CancelledError:
+            status, error = 499, "client_disconnected"
+            raise
         except LiveError as exc:
+            status, error = exc.status, exc.code
             return _error_response(exc)
         except (OSError, TimeoutError, WebSocketException, ValueError) as exc:
-            return _error_response(_connection_error(exc))
+            failure = _connection_error(exc)
+            status, error = failure.status, failure.code
+            return _error_response(failure)
+        finally:
+            if record_request is not None:
+                record_request(
+                    started, model, "audio/speech", status, False, error,
+                    provider=provider, target_model=target_model, upstream_api="live",
+                    details={"voice": voice, "audio_duration_seconds": duration},
+                )
 
     @router.websocket("/v1/live/sessions")
     async def session(websocket: WebSocket):
