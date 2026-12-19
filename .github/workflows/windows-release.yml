@@ -22,7 +22,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-          fetch-depth: 0
       - name: Download the exact staged installer
         shell: pwsh
         env:
@@ -34,12 +33,7 @@ jobs:
           gh release download "v$version" --pattern $name --pattern RELEASE.json --dir $env:RUNNER_TEMP
           if ($LASTEXITCODE -ne 0) { throw 'Staged release download failed.' }
           $manifest = Get-Content "$env:RUNNER_TEMP/RELEASE.json" -Raw | ConvertFrom-Json
-          if ($manifest.sourceCommit -notmatch '^[a-f0-9]{40}$' -or $manifest.version -ne $version) { throw 'Source mismatch.' }
-          # Allow a fix to this CI check without rebuilding an otherwise identical product.
-          git merge-base --is-ancestor $manifest.sourceCommit $env:GITHUB_SHA
-          if ($LASTEXITCODE) { throw 'Unrelated source commit.' }
-          git diff --quiet $manifest.sourceCommit $env:GITHUB_SHA -- . ':!.github/workflows/windows-release.yml'
-          if ($LASTEXITCODE) { throw 'Product source mismatch.' }
+          if ($manifest.sourceCommit -ne $env:GITHUB_SHA -or $manifest.version -ne $version) { throw 'Source mismatch.' }
           if ((Get-FileHash -LiteralPath "$env:RUNNER_TEMP/$name").Hash -ne $env:EXPECTED_HASH) { throw 'Installer hash mismatch.' }
       - name: Test one-click install, shortcuts and automatic startup without a login
         shell: pwsh
@@ -63,21 +57,7 @@ jobs:
               } catch { Start-Sleep -Milliseconds 500 }
             } while ([DateTime]::UtcNow -lt $deadline)
           }
-          if (Get-Process -Name Foxmail -ErrorAction SilentlyContinue) { throw 'Unexpected mail client on clean runner.' }
-          $session = (Get-Process -Id $PID).SessionId
-          $shell = Get-Process -Name explorer -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session
-          Write-Host "Shortcuts installed. Session $session, interactive shell = $([bool]$shell)"
           $status = Wait-BridgeStartup
-          $autoStarted = [bool]$status
-          if (!$autoStarted) {
-            $apps = Get-Process -Name 'LAN BRIDGE','lan-bridge' -ErrorAction SilentlyContinue
-            Write-Host "Desktop/backend processes after setup: $(@($apps).Count)"
-            if (!$apps) {
-              Write-Warning 'No automatic launch detected. Testing installed Start Menu shortcut separately.'
-              Start-Process -FilePath $path -WindowStyle Hidden
-              $status = Wait-BridgeStartup
-            }
-          }
           if (!$status) {
             # Exercise the installed backend with the same redirected stdio as Electron.
             # Only report startup exceptions from this empty runner profile.
@@ -100,12 +80,11 @@ jobs:
             }
             throw 'Installed desktop failed to start its backend.'
           }
-          if (!$autoStarted -and $shell) { throw 'Automatic launch failed in an interactive Windows session.' }
           if ($status.version -ne $version -or $status.host -ne '127.0.0.1') { throw 'Wrong backend version or listen address.' }
           $settings = Invoke-RestMethod "$base/settings" -NoProxy
           $keys = Invoke-RestMethod "$base/access-keys" -NoProxy
           if ($settings.server.native_auth_injection.enabled -or $keys.keys.Count -ne 0) { throw 'Unexpected login or access key.' }
-          Write-Host "Verified LAN BRIDGE $version installation, shortcuts and local backend. Started by setup = $autoStarted"
+          Write-Host "Verified LAN BRIDGE $version installation, shortcuts and automatic local backend startup."
 
   windows:
     if: inputs.setup_sha256 == ''

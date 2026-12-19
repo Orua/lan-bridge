@@ -1,8 +1,9 @@
 # Changelog
 
-## 0.2.35 — 2026-12-19
+## 0.2.36 — 2026-12-19
 
 - Install for the current Windows user in one click, create shortcuts and start the desktop and local backend automatically.
+- Keep the packaged backend's redirected output in UTF-8 so the startup banner also works on non-Chinese Windows profiles.
 - On a clean profile, reuse a valid Codex file login or offer official browser sign-in through the bundled CLI. Generate a local key once and show catalog verification separately.
 - Keep existing settings, keys and Codex routing intact. Support testing an exact staged Setup on a clean Windows runner.
 - Includes the native credential isolation and Responses lifecycle fixes from 0.2.33, plus Live speech and request monitoring from 0.2.34.
