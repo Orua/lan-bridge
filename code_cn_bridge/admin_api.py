@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hmac
 import ipaddress
 import json
 import logging
@@ -21,7 +22,7 @@ from datetime import datetime
 from typing import Any
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from starlette.requests import HTTPConnection
 
 from . import __version__
@@ -36,6 +37,7 @@ from .http_utils import make_async_client, make_provider_async_client
 from .native_proxy import custom_model_context_settings, fetch_merged_models, merge_model_catalog
 from .privacy import diagnostic_policy
 from .codex_auth import NativeAuthError, native_auth_injection_enabled, resolve_auth_file
+from .desktop_setup import setup_desktop
 from .access_control import (
     BridgeAccessError,
     access_control_enabled,
@@ -225,6 +227,20 @@ def _refresh_codex_model_catalog_if_active(cfg) -> None:
 # ═══════════════════════════════════════════════════════════════════
 # 状态
 # ═══════════════════════════════════════════════════════════════════
+
+@router.post("/desktop-setup", include_in_schema=False)
+async def desktop_setup(request: Request, response: Response, signed_in: bool = False):
+    # Only the desktop that spawned this backend knows the per-run nonce.
+    expected = getattr(request.app.state, "desktop_session", "")
+    supplied = request.headers.get("x-bridge-desktop", "")
+    if not expected or not supplied.isascii() or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(status_code=403, detail="Desktop session required")
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return setup_desktop(get_config(), signed_in=signed_in)
+    except (BridgeAccessError, OSError, ValueError) as exc:
+        raise HTTPException(status_code=503, detail="Local desktop setup failed") from exc
+
 
 @router.get("/status")
 async def get_status():

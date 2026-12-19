@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.2.35 — 2026-12-19
+
+- Install for the current Windows user in one click, create shortcuts and start the desktop and local backend automatically.
+- On a clean profile, reuse a valid Codex file login or offer official browser sign-in through the bundled CLI. Generate a local key once and show catalog verification separately.
+- Keep existing settings, keys and Codex routing intact. Support testing an exact staged Setup on a clean Windows runner.
+- Includes the native credential isolation and Responses lifecycle fixes from 0.2.33, plus Live speech and request monitoring from 0.2.34.
+
 ## 0.2.31 — 2026-10-30
 
 - Run CI tests through Python so repository-local test and version-script imports resolve on clean Windows runners, matching the verified desktop build entrypoint.

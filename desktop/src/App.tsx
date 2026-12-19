@@ -9,6 +9,7 @@ import AccessKeys from './pages/AccessKeys';
 import appIcon from '../assets/icon.png';
 import StatusBar from './components/StatusBar';
 import { api } from './services/api';
+import { useDesktopSetup } from './components/DesktopSetup';
 import { t, Lang } from './i18n';
 
 // ── Theme & Language Context ───────────────────────────────────
@@ -63,9 +64,9 @@ const App: React.FC = () => {
       }
     };
     checkStatus();
-    const interval = setInterval(checkStatus, 5000);
+    const interval = setInterval(checkStatus, proxyRunning ? 5000 : 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [proxyRunning]);
 
   const ctx: AppContextType = { theme, setTheme, lang, setLang, tl: (k) => t(k, lang) };
 
@@ -80,6 +81,7 @@ const App: React.FC = () => {
 
 const AppInner: React.FC<{ proxyRunning: boolean; requestCount: number }> = ({ proxyRunning, requestCount }) => {
   const { tl } = useApp();
+  const setup = useDesktopSetup(proxyRunning);
   return (
     <div className="app-shell">
       <header className="app-header">
@@ -117,7 +119,7 @@ const AppInner: React.FC<{ proxyRunning: boolean; requestCount: number }> = ({ p
 
         <main className="content">
           <Routes>
-            <Route path="/dashboard" element={<Dashboard />} />
+            <Route path="/dashboard" element={<Dashboard running={proxyRunning} setup={setup} />} />
             <Route path="/models" element={<Models />} />
             <Route path="/access-keys" element={<AccessKeys />} />
             <Route path="/settings" element={<Settings />} />

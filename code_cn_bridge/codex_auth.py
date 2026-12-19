@@ -57,7 +57,10 @@ def _jwt_expiry(access_token: str) -> int | None:
 
 def load_native_credentials(config) -> NativeCredentials:
     """Read only the access token and account id; never surface credential values."""
-    path = resolve_auth_file(config)
+    return read_native_credentials(resolve_auth_file(config))
+
+
+def read_native_credentials(path: Path) -> NativeCredentials:
     try:
         if path.stat().st_size > _MAX_AUTH_FILE_BYTES:
             raise NativeAuthError("Codex auth cache is unexpectedly large")

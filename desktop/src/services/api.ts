@@ -1,6 +1,7 @@
 import type { ProxyStatus, ModelConfig, SlotConfig, ServerSettings, RequestLogEntry, TestResult, CodexConfigStatus, WebSearchSettings, WebSearchTestResult, AccessKeysResponse, AccessKeySecretResponse, AccessKeyRecord } from '../types';
 
 const BASE = 'http://127.0.0.1:8765';
+export const CLIENT_BASE = BASE + '/v1';
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
@@ -23,7 +24,7 @@ export const api = {
     request<{ status: string }>(`/admin/api/model-redirects/${encodeURIComponent(alias)}`, {
       method: 'PUT', body: JSON.stringify({ redirect_to }),
     }),
-  getModels: (refresh = false) => request<{ models: ModelConfig[]; native_catalog?: { source: string; available: boolean; client_version?: string } }>(`/admin/api/models${refresh ? '?refresh=1' : ''}`),
+  getModels: (refresh = false) => request<{ models: ModelConfig[]; native_catalog?: { source: string; available: boolean; stale?: boolean; client_version?: string } }>(`/admin/api/models${refresh ? '?refresh=1' : ''}`),
   addModel: (data: Record<string, unknown>) =>
     request<{ status: string }>('/admin/api/models', {
       method: 'POST',

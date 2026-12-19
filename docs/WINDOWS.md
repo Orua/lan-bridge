@@ -3,11 +3,11 @@
 ## 1. 选择安装文件
 
 支持 Windows 10/11 x64。
-打开 [Releases 最新版](https://github.com/Orua/lan-bridge/releases/latest)，下载 `LAN BRIDGE Setup <版本>.exe` 并安装。
+打开 [Releases 最新版](https://github.com/Orua/lan-bridge/releases/latest)，下载文件名带 **Setup** 的 EXE，双击后会自动安装到当前 Windows 用户并启动。
 开始菜单和桌面快捷方式都叫 **LAN BRIDGE**。
 GitHub 会把文件名里的空格改成点号，因此下载页实际显示为 `LAN.BRIDGE.Setup.<版本>.exe`；便携包为 `LAN.BRIDGE.<版本>.exe`。
 SHA256SUMS 中保留本机构建的空格形式文件名，校验时用 `Get-FileHash -Algorithm SHA256 <下载文件路径>` 对比对应哈希即可，重命名不影响哈希。
-只运行桌面版不需要 Python 或 Node.js。只有需要进行 Codex 登录时，才另外安装官方 Codex CLI。
+安装包自带后端和用于登录的官方 Codex CLI，无需另装 Python、Node.js 或命令行工具。
 
 `LAN BRIDGE <版本>.exe` 是同一个桌面版的便携包，和 Setup 二选一；它会使用临时解压目录，日常固定使用建议选 Setup。
 GitHub 的 `Source code (zip)` 是源码，不能当成安装包。
@@ -28,11 +28,20 @@ GitHub 的 `Source code (zip)` 是源码，不能当成安装包。
 
 ## 3. 使用自己的 ChatGPT/Codex 登录
 
-在**运行 LAN BRIDGE 的 Windows 电脑、同一个 Windows 用户**下完成以下操作。
-LAN BRIDGE 不包含独立 ChatGPT 登录页面，只读取这台电脑上的 Codex 文件缓存。
-ChatGPT 网页的浏览器 Cookie 不能代替它；WSL、另一个 Windows 用户或另一台电脑的登录也不会自动出现在当前用户目录。
+### 全新安装
 
-安装官方 Codex CLI（[官方入口](https://developers.openai.com/codex/cli/)），然后运行：
+1. 保持仪表盘打开。LAN BRIDGE 会检查当前 Windows 用户的 Codex 文件登录。已有可用登录会直接配置本机服务。
+2. 如果提示登录，点 **用 ChatGPT 登录**，在浏览器完成官方授权。程序使用单独的 `%USERPROFILE%\.lan-bridge\codex` 目录保存这次登录，保留其他 Codex 的登录和配置。也可以先用原来的 Codex 登录，再点 **重新检测**。
+3. 看到 **本机配置已完成** 后，把接口地址和访问密匙复制到客户端。只需在这一台电脑使用时，保留默认监听地址。关闭后无法再查看密匙原文，遗失时到 **访问密匙** 页轮换并更新客户端。
+4. 仪表盘会单独检查账号模型目录。如果暂时无法验证，检查网络和登录后点 **重新验证**。用客户端发一次短请求验证所选模型的实际权限。
+
+自动配置只在桌面自己启动的本机后端上执行。已有配置或密匙时不自动覆盖，也不修改 Codex 的路由。选用其他上游时可以跳过登录，按第 4 节设置并在 **访问密匙** 页创建客户端密匙。
+
+### 旧安装或手动设置
+
+如果已经有配置，请在运行 LAN BRIDGE 的 Windows 电脑、同一个 Windows 用户下操作。仅在浏览器登录 ChatGPT 无法代替 Codex 文件登录。
+
+已有文件登录可以直接打开 LAN BRIDGE 设置。如需在命令行管理自己的登录，可安装 [官方 Codex CLI](https://developers.openai.com/codex/cli/) 并运行以下命令。
 
 ```powershell
 codex -c 'cli_auth_credentials_store="file"' login
@@ -48,14 +57,13 @@ codex -c 'cli_auth_credentials_store="file"' login status
 
 回到 LAN BRIDGE：
 
-1. 打开 **设置 → 主机 Codex 登录注入**。
-2. 勾选 **启用服务器端登录注入**。
-3. `auth.json` 路径通常留空自动检测；自定义 `CODEX_HOME`、快捷方式未继承终端环境或缓存放在别处时，填入实际绝对路径。
-4. 保存设置，确认显示“已找到登录缓存”。这只证明文件存在，不证明令牌有效。
-5. 打开 **访问密匙** 创建一个 Bridge 密匙，立即保存在自己的客户端；原文只展示一次。
-6. 在模型页面查看账号目录，并由客户端发送一次短请求确认实际可用。
+1. 打开 **访问密匙**，确认至少有一个已启用的密匙。新建时立即保存原文。
+2. 打开 **设置 → 主机 Codex 登录注入**，勾选 **启用服务器端登录注入**。
+3. `auth.json` 路径通常留空自动检测。使用其他路径时填入实际绝对路径。
+4. 保存设置，确认显示“已找到登录缓存”。这只证明文件存在。
+5. 在模型页面查看账号目录，并由客户端发送一次短请求确认实际可用。
 
-LAN BRIDGE 只读登录缓存，不自行完成 OAuth 刷新。令牌过期时，在同一 Windows 用户下正常使用 Codex 让其刷新，或重新执行上面的文件登录，再重试。
+LAN BRIDGE 后端只读登录缓存。自动配置的本机登录过期时，退出托盘并重新打开 LAN BRIDGE，按提示重新登录。使用自己的 Codex 时也可以让它刷新文件登录。
 不要为了“修 UI 登录”执行 `codex logout` 或删除缓存；Codex CLI 与扩展共享缓存时，退出会影响其他客户端。
 登录缓存、自动刷新和文件存储的官方说明见 [OpenAI Authentication](https://learn.chatgpt.com/docs/auth)。
 
@@ -136,5 +144,5 @@ requires_openai_auth = false
 ## 7. 升级和迁移
 
 退出当前桌面后运行新 Setup。用户配置和 Codex 缓存位于用户目录，不应通过替换安装目录来迁移。
-换电脑时重新登录 Codex、重新配置上游或导入脱敏配置，并重新创建 Bridge 密匙。
+换电脑时按第 3 节完成首次配置。使用其他上游时，重新配置或导入脱敏配置，并在新电脑补齐上游凭据和 Bridge 密匙。
 保留原有 VPN/代理设置；上游网络代理与 Bridge 的局域网监听地址是两种设置。

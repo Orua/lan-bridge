@@ -3,6 +3,7 @@ export {};
 declare global {
   interface Window {
     electronAPI?: {
+      setupDesktop: (signIn?: boolean) => Promise<import('./types').DesktopSetup>;
       getBridgeStatus: () => Promise<any>;
       exportConfig: () => Promise<{ yaml: string }>;
       importConfig: (yaml: string) => Promise<any>;

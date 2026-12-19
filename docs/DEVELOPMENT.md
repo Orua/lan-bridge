@@ -77,7 +77,10 @@ GitHub Actions **Windows desktop release** 支持两种方式：
 - 手动 Run workflow：构建、测试并提供下载 artifact，不创建公开 Release。
 - 推送与 VERSION 相同的 `vX.Y.Z` tag：同样构建验证后发布 Setup、便携包、SHA256SUMS 与 RELEASE.json。
 
-CI 使用 Python 3.12、Node 22；发布流程不会部署或停止维护者本机服务。
+CI 使用 Python 3.12、Node 22。发布流程不会部署或停止维护者本机服务。
+手动运行时填写 `setup_sha256` 可在干净的 Windows runner 上试装与当前提交匹配的 Release 草稿，检查快捷方式、自动启动、版本和未登录时的本机访问限制。留空仍然执行完整构建。
+从本地验证过的草稿发布时，标签触发的流程会保留现有发布文件。
+安装包从锁定的 Windows x64 npm 依赖中提取官方 `codex.exe`。更新版本时同步更新 `desktop/licenses/codex/` 和 `NOTICE.md`，构建会检查实际内置的 CLI 版本及登录入口。
 本机生成的校验文件也可用来复核发布文件：`Get-FileHash -Algorithm SHA256 <安装包路径>`。
 
 只有维护者明确需要部署到固定运行目录时，才按 AGENTS.md 先备份到 G: 再部署。

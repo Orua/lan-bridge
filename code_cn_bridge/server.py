@@ -3774,6 +3774,7 @@ def create_app(verbose: bool = False) -> FastAPI:
     )
 
     app.add_middleware(ErrorHandlingMiddleware)
+    app.state.desktop_session = os.environ.pop("LAN_BRIDGE_DESKTOP_SESSION", "")
     app.state.local_asr = local_asr
     app.add_middleware(RequestLoggingMiddleware)
     app.add_middleware(BridgeAccessMiddleware)

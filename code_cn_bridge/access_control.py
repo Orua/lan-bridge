@@ -13,6 +13,7 @@ import os
 import secrets
 import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -93,6 +94,21 @@ class AccessKeyStore:
             records.append(record)
             self._write_unlocked(records)
         return raw_key, dict(record)
+
+    @contextmanager
+    def first_desktop_key(self):
+        """Publish the first verifier before enabling injection, undo it on save failure."""
+        with self._lock:
+            if self.path.exists():
+                raise BridgeAccessError("Access keys already exist", 409)
+            raw_key, record = create_access_key_record("LAN BRIDGE Desktop", ["*"])
+            self._write_unlocked([record])
+            try:
+                yield raw_key
+            except BaseException:
+                if self._read_unlocked() == [record]:
+                    self.path.unlink()
+                raise
 
     def update(self, key_id: str, updates: Mapping[str, Any]) -> dict[str, Any]:
         with self._lock:

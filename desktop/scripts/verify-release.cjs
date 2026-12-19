@@ -19,6 +19,15 @@ async function main() {
   const appDir = path.join(output, 'win-unpacked');
   const desktop = path.join(appDir, 'LAN BRIDGE.exe');
   const backend = verifyPackagedBackend(appDir, 'win32');
+  const loginDir = path.join(appDir, 'resources/codex');
+  const login = path.join(loginDir, 'codex.exe');
+  const loginFiles = [login, path.join(loginDir, 'LICENSE'), path.join(loginDir, 'NOTICE')];
+  const cliVersion = execFileSync(login, ['--version'], { encoding: 'utf8', windowsHide: true }).trim();
+  const cliPackage = require('../node_modules/@openai/codex-win32-x64/package.json');
+  if (cliVersion !== 'codex-cli ' + cliPackage.version.replace(/-win32-x64$/, '')) {
+    throw new Error('Bundled Codex login executable does not match the locked dependency.');
+  }
+  execFileSync(login, ['login', '--help'], { windowsHide: true, stdio: 'ignore' });
   const archive = path.join(appDir, 'resources/app.asar');
   const pkg = JSON.parse(asar.extractFile(archive, 'package.json').toString());
   if (pkg.version !== version) throw new Error(`Desktop version ${pkg.version} != ${version}`);
@@ -32,7 +41,7 @@ async function main() {
   if (!jsAssets.some(name => asar.extractFile(archive, name.replace(/^[/\\]/, '')).includes(Buffer.from(version)))) {
     throw new Error('UI version is missing from the packaged JavaScript.');
   }
-  const files = [desktop, backend, archive, manifestPath];
+  const files = [desktop, backend, archive, ...loginFiles, manifestPath];
   for (const name of [`LAN BRIDGE Setup ${version}.exe`, `LAN BRIDGE ${version}.exe`]) {
     const file = path.join(output, name);
     if (!fs.existsSync(file)) throw new Error(`Release asset missing: ${name}`);

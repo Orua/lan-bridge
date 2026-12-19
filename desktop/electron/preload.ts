@@ -1,6 +1,7 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('electronAPI', {
+  setupDesktop: (signIn = false) => ipcRenderer.invoke('desktop-setup', signIn),
   getBridgeStatus: () => ipcRenderer.invoke('get-bridge-status'),
   exportConfig: () => ipcRenderer.invoke('export-config'),
   importConfig: (yaml: string) => ipcRenderer.invoke('import-config', yaml),

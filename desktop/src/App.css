@@ -202,6 +202,15 @@ input, select, textarea, button {
 }
 .card h3 { font-size: 13px; color: var(--text-secondary); margin-bottom: 12px; text-transform: uppercase; letter-spacing: 0.5px; }
 
+.local-setup { margin-bottom: 20px; border-left: 3px solid var(--accent); }
+.local-setup strong { font-size: 16px; }
+.local-setup p { margin: 6px 0 14px; line-height: 1.5; color: var(--text-secondary); }
+.local-setup .btn-row { flex-wrap: wrap; }
+.local-field { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
+.local-field span { min-width: 68px; }
+.local-field code { flex: 1; min-width: 0; max-width: 490px; user-select: all; overflow-wrap: anywhere; padding: 9px 12px; border-radius: 6px; background: var(--bg-input); }
+.local-field button { flex-shrink: 0; }
+
 .status-badge {
   display: inline-block; padding: 4px 14px; border-radius: 20px;
   font-size: 13px; font-weight: 500;

@@ -33,3 +33,7 @@ The upstream desktop package metadata identifies the source license as MIT.
 LAN BRIDGE retains upstream attribution in the repository license and applies
 the same MIT terms to the LAN BRIDGE modifications. Third-party dependencies
 remain subject to their own licenses.
+
+Windows packages include the unmodified OpenAI Codex CLI executable for
+browser sign-in. Its Apache-2.0 license and original notice accompany it in
+`resources/codex/`. Source: https://github.com/openai/codex/tree/rust-v0.179.0

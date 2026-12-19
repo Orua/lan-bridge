@@ -5,6 +5,8 @@ import http from 'http';
 import net from 'net';
 import path from 'path';
 import fs from 'fs';
+import { pathToFileURL } from 'node:url';
+import { backendEnvironment, cancelLogin, setupLocalBridge, signIn } from './desktopSetup';
 import {
   bridgeRestartDelayMs,
   readServerBooleanSetting,
@@ -327,7 +329,7 @@ async function startBridgeProcess() {
 
   const child = spawn(cmd, args, {
     stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' },
+    env: { ...(isDev ? process.env : backendEnvironment(process.resourcesPath)), PYTHONUNBUFFERED: '1', PYTHONIOENCODING: 'utf-8' },
     detached: process.platform === 'win32',
     windowsHide: true,
   });
@@ -540,6 +542,25 @@ function createTray() {
 }
 
 // ── IPC Handlers ────────────────────────────────────────────────────
+
+ipcMain.handle('desktop-setup', async (event, startLogin: boolean) => {
+  const page = pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
+  if (isDev || !mainWindow || event.senderFrame !== mainWindow.webContents.mainFrame
+      || event.senderFrame.url.split('#')[0] !== page || !bridgeOwnedByApp || !bridgeProcess
+      || process.argv.includes('--bridge-recovery')) {
+    return { state: 'existing' };
+  }
+  try {
+    if (startLogin === true) {
+      const child = bridgeProcess;
+      const ok = await signIn(process.resourcesPath, process.env.USERPROFILE || app.getPath('home'));
+      if (!ok || isQuitting || bridgeProcess !== child) return { state: 'login_failed' };
+    }
+    return await setupLocalBridge(BRIDGE_PORT, startLogin === true);
+  } catch {
+    return { state: 'error' };
+  }
+});
 
 ipcMain.handle('get-bridge-status', async () => {
   try {
@@ -767,6 +788,7 @@ app.on('activate', () => {
 });
 
 app.on('before-quit', () => {
+  cancelLogin();
   writeDesktopLog('INFO', '收到桌面应用退出请求，正在停止 Bridge');
   isQuitting = true;
   bridgeDesiredRunning = false;

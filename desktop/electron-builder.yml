@@ -20,11 +20,19 @@ extraResources:
     to: assets/
   - from: recovery/
     to: recovery/
+  - from: node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/
+    to: codex/
+    filter:
+      - codex.exe
+  - from: licenses/codex/
+    to: codex/
 
 nsis:
-  oneClick: false
-  allowToChangeInstallationDirectory: true
+  oneClick: true
+  perMachine: false
+  runAfterFinish: true
   createDesktopShortcut: true
+  createStartMenuShortcut: true
   shortcutName: LAN BRIDGE
 
 win:

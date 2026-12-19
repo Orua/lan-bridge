@@ -1,3 +1,8 @@
+export interface DesktopSetup {
+  state: 'login_required' | 'login_failed' | 'error' | 'existing' | 'ready';
+  key?: string;
+}
+
 export interface ProxyStatus {
   running: boolean;
   host: string;

@@ -2,6 +2,11 @@ name: Windows desktop release
 
 on:
   workflow_dispatch:
+    inputs:
+      setup_sha256:
+        description: 'Optional verified Setup SHA-256. Test the staged release on a clean PC instead of rebuilding.'
+        required: false
+        type: string
   push:
     tags: ['v*']
 
@@ -9,7 +14,53 @@ permissions:
   contents: write
 
 jobs:
+  install:
+    if: inputs.setup_sha256 != ''
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Download the exact staged installer
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_HASH: ${{ inputs.setup_sha256 }}
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $name = "LAN.BRIDGE.Setup.$version.exe"
+          gh release download "v$version" --pattern $name --pattern RELEASE.json --dir $env:RUNNER_TEMP
+          if ($LASTEXITCODE -ne 0) { throw 'Staged release download failed.' }
+          $manifest = Get-Content "$env:RUNNER_TEMP/RELEASE.json" -Raw | ConvertFrom-Json
+          if ($manifest.sourceCommit -ne $env:GITHUB_SHA -or $manifest.version -ne $version) { throw 'Source mismatch.' }
+          if ((Get-FileHash -LiteralPath "$env:RUNNER_TEMP/$name").Hash -ne $env:EXPECTED_HASH) { throw 'Installer hash mismatch.' }
+      - name: Test one-click install, shortcuts and automatic startup without a login
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $setup = "$env:RUNNER_TEMP/LAN.BRIDGE.Setup.$version.exe"
+          if ((Test-Path "$HOME/.lan-bridge.yaml") -or (Test-Path "$HOME/.codex/auth.json")) { throw 'Expected a fresh Windows profile.' }
+          $process = Start-Process -FilePath $setup -WindowStyle Hidden -PassThru
+          if (!$process.WaitForExit(120000) -or $process.ExitCode -ne 0) { throw 'One-click setup did not finish unattended.' }
+          foreach ($folder in @('DesktopDirectory', 'Programs')) {
+            $path = Join-Path ([Environment]::GetFolderPath($folder)) 'LAN BRIDGE.lnk'
+            if (!(Test-Path -LiteralPath $path)) { throw "Shortcut missing from $folder" }
+          }
+          $base = 'http://127.0.0.1:8765/admin/api'
+          $status = $null
+          foreach ($attempt in 1..60) {
+            try { $status = Invoke-RestMethod "$base/status" -TimeoutSec 2 } catch { Start-Sleep -Seconds 1 }
+            if ($status.running) { break }
+          }
+          if ($status.version -ne $version -or $status.host -ne '127.0.0.1') { throw 'Wrong backend version or listen address.' }
+          $settings = Invoke-RestMethod "$base/settings"
+          $keys = Invoke-RestMethod "$base/access-keys"
+          if ($settings.server.native_auth_injection.enabled -or $keys.keys.Count -ne 0) { throw 'Unexpected login or access key.' }
+          Write-Host "Verified LAN BRIDGE $version installation, shortcuts and automatic local backend startup."
+
   windows:
+    if: inputs.setup_sha256 == ''
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -45,6 +96,13 @@ jobs:
         run: |
           $version = (Get-Content VERSION -Raw).Trim()
           $output = "agent/output/windows/$version"
+          # Publishing a locally verified draft also creates a tag and triggers this workflow.
+          $tags = gh release list --limit 100 --json tagName --jq '.[].tagName'
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot check existing releases.' }
+          if ($tags -contains $env:GITHUB_REF_NAME) {
+            Write-Host 'The release already exists. Keeping its verified binaries.'
+            exit 0
+          }
           $assets = @(Get-ChildItem "$output/*.exe" | ForEach-Object FullName)
           $assets += (Resolve-Path "$output/SHA256SUMS.txt").Path
           $assets += (Resolve-Path "$output/RELEASE.json").Path
