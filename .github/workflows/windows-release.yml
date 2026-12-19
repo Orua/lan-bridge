@@ -79,6 +79,19 @@ jobs:
             }
           }
           if (!$status) {
+            # Exercise the installed backend with the same redirected stdio as Electron.
+            # Only report startup exceptions from this empty runner profile.
+            $exe = Join-Path $env:LOCALAPPDATA 'Programs/lan-bridge-desktop/resources/backend/lan-bridge.exe'
+            $errFile = Join-Path $env:RUNNER_TEMP 'bridge-start.stderr'
+            $env:PYTHONIOENCODING = 'utf-8'
+            $env:PYTHONUNBUFFERED = '1'
+            $probe = Start-Process -FilePath $exe -ArgumentList 'start','--port','18769' -WindowStyle Hidden -PassThru -RedirectStandardOutput "$env:RUNNER_TEMP/bridge-start.stdout" -RedirectStandardError $errFile
+            if ($probe.WaitForExit(12000)) {
+              Write-Host "Standalone backend exit code = $($probe.ExitCode)"
+              Get-Content -LiteralPath $errFile -Tail 24 | Where-Object { $_ -match '^(  File |[\w.]+(Error|Exception):|\[PYI-.*ERROR)' }
+            } else {
+              Write-Host 'Separate backend remained running. Check the desktop environment and default port.'
+            }
             foreach ($name in @('LAN BRIDGE', 'lan-bridge-desktop')) {
               $log = Join-Path $env:APPDATA "$name/logs/main.log"
               if (Test-Path -LiteralPath $log) {
